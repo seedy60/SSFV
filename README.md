@@ -18,9 +18,6 @@ Prism backend name, or `sapi` for direct Windows SAPI, can be set in
 `ssfv.ini`. SAPI is the fallback when Prism is unavailable, and the log names
 the backend it chose.
 
-The mod never writes to game memory. Only the optional macros send input, and
-only when you press their keys.
-
 ## Setup
 
 ### Requirements:
@@ -83,7 +80,7 @@ The three fight readout keys are configurable; the table shows their defaults.
 | Ctrl+Shift+F2 | Play the current character's V-Skill macro |
 | Ctrl+Shift+F3 | Play the current character's V-Trigger macro |
 
-The last three hotkeys are macros designed to make it easier for people who might find it difficult to perform more complex inputs, like the critical art, due to cognitive processing issues, fine motor problems etc. This mod is built with a simple philosophy: if you can't put aside your toxicity for five minutes, you are the one who should be locked out of the fighting game community, not the ones you quite proudly call a skill issue and a certain slur beginning with R. I've seen that toxicity for myself as a disabled gamer and it's why I've point blank refused to play multiplayer fighting games since 2016.
+The last three hotkeys are macros designed to make it easier for people who might find it difficult to perform more complex inputs, like the critical art, due to cognitive processing issues, fine motor problems etc. This mod is built with a simple philosophy: if you can't put aside your toxicity for five minutes, you are the one who should be locked out of the fighting game community, not the ones you quite proudly call a skill issue and a retard. While simply typing that word makes me sick, bleeping it out would just minimize the damaging impact this type of toxicity has on people who are on the receiving end of it. I've seen that toxicity for myself as a disabled gamer and it's why I've point blank refused to play multiplayer fighting games since 2016.
 
 ## Character radar
 
