@@ -1,65 +1,55 @@
 # SSFV, Seedy's Street Fighter V accessibility mod
 
-This mod was inspired by, and modelled on, Skluttrell's [Killer Instinct access mod](https://github.com/skluttrell/killer-instinct-accessibility-mod). While there is [an existing accessibility mod for Street Fighter V](https://github.com/Kongster90/Street-Fighter-V-Access), it requires you to install Python and run an external script. This mod, however, is written in C++ and built native to the game, meaning all you have to do is copy a few files into the game folder and launch the game.
+SSFV is an accessibility mod for Street Fighter V on PC. It reads the game's menus, prompts and fight information aloud, so blind and visually impaired players can play the game.
 
-## What it does
+The mod is written in C++ and runs directly inside the game. Copy a few files into the game folder and start the game as normal. You do not need Python or an external script. SSFV was inspired by Skluttrell's [Killer Instinct access mod](https://github.com/skluttrell/killer-instinct-accessibility-mod). [Another accessibility mod for Street Fighter V](https://github.com/Kongster90/Street-Fighter-V-Access) exists, but it needs Python and a separate script.
 
-Street Fighter V draws its menus with Scaleform GFx, Adobe's Flash middleware.
-Windows accessibility sees one blank rectangle, and NVDA has nothing to read.
-This mod sweeps the game's own heap for Scaleform text fields, reads each
-field's paragraphs, its position on the 1920x1080 stage and the colour it is
-tinted, and reports the field the game has tinted gold. That gold is the
-cursor.
+## Features
 
-Speech goes through Prism, which chooses the best available screen reader
-(NVDA, JAWS or another supported reader) or voice. The installer copies
-`prism.dll` beside the mod. `speech_backend=auto` is the default; an explicit
-Prism backend name, or `sapi` for direct Windows SAPI, can be set in
-`ssfv.ini`. SAPI is the fallback when Prism is unavailable, and the log names
-the backend it chose.
+* Reads menus, prompts and other on-screen text aloud.
+* Speaks your health, V-Gauge and Critical level, your opponent's health, V-Gauge and Critical level, and the fight clock.
+* Includes a character radar that plays beeps to show where your opponent is.
+* Has hotkeys for your character's Critical Art, V-Skill and V-Trigger.
+* Works through NVDA, JAWS or another supported screen reader with Prism, or through Windows speech (SAPI).
 
-## Setup
+## System requirements
 
-### Requirements:
+* A PC with 64-bit Windows 10 or 11.
+* Street Fighter V from Steam.
+* A screen reader supported by Prism, such as NVDA or JAWS, or a Windows speech voice.
+* Visual Studio 2022 with the C++ workload, only if you want to compile the mod yourself.
 
-- Windows 10 or 11, 64-bit
-- Street Fighter V from Steam
-- Visual Studio 2022 with the C++ workload, only to build
-- [Git for Windows](https://gitforwindows.org/) to clone the repo
-- `prism.dll` from [Prism](https://github.com/ethindp/prism) for
-  screen-reader output. Prism reaches a running screen reader or uses another
-  available voice; SAPI is the built-in fallback.
+## Download
 
-Prism is vendored in `vendor\`; its DLL is copied into the game folder with
-the mod. No separate NVDA controller client is loaded or installed.
+Download the latest SSFV release](https://github.com/seedy60/SSFV/releases/latest/download/SSFV.zip).
 
-### Installing
+## Installing
 
-1. [Download the latest release](https://github.com/seedy60/SSFV/releases/latest/download/SSFV.zip)
-2. Extract the zip file to a location of your choosing.
+1. Download SSFV.zip from the releases page.
+2. Extract the zip file to a folder of your choice with [7-Zip](https://7-zip.org/) or the zip utility built into Windows.
 3. Run install.exe.
 
-The installer copies `xinput1_3.dll`, `prism.dll`, `ssfv.ini` and a small marker file into `StreetFighterV\Binaries\Win64`. Pass `-GamePath` if the game is somewhere else. Start the game normally through Steam.
+The installer copies `xinput1_3.dll`, `prism.dll`, `ssfv.ini` and a small marker file into `StreetFighterV\Binaries\Win64`. If your game is in a different folder, run install.exe with `-GamePath` and the path to your game folder. Start Street Fighter V normally through Steam.
 
-### Compiling
+If `xinput1_3.dll` already exists in the game folder, for example from SF5DInput, the installer keeps a copy as `xinput1_3.dll.before-ssfv`. No two files or folders can have the same name in Windows, so remove SF5DInput before you use SSFV.
 
-1. Press Windows + R, type powershell and hit enter.
-2. Run these commands to compile the mod files:
+## Compiling from source
+
+1. Install Visual Studio 2022 with the C++ workload and Git for Windows.
+2. Press Windows + R, type powershell and press Enter.
+3. Run these commands:
+
     ```powershell
     git clone https://github.com/seedy60/SSFV
     cd SSFV
     .\build.ps1
-```
+    ```
 
-If `xinput1_3.dll` already exists, for example from SF5DInput, the
-installer keeps it as `xinput1_3.dll.before-ssfv`. Two proxies cannot
-share the name, so remove SF5DInput before using this mod.
+Then run `.\install.ps1` to copy the mod into the game folder. The script accepts `-GamePath` if your game is somewhere else.
 
 ## Keys
 
-The keys work while the game has focus. They are released when you switch to
-another program, so Ctrl+Shift+A and friends stay available everywhere else.
-The three fight readout keys are configurable; the table shows their defaults.
+The hotkeys work while Street Fighter V has focus. They are released when you switch to another program, so other programs can still use the same keys. The fight readout keys can be changed in `ssfv.ini`. The table shows the default keys.
 
 | Key | Action |
 | --- | --- |
@@ -80,48 +70,46 @@ The three fight readout keys are configurable; the table shows their defaults.
 | Ctrl+Shift+F2 | Play the current character's V-Skill macro |
 | Ctrl+Shift+F3 | Play the current character's V-Trigger macro |
 
-The last three hotkeys are macros designed to make it easier for people who might find it difficult to perform more complex inputs, like the critical art, due to cognitive processing issues, fine motor problems etc. This mod is built with a simple philosophy: if you can't put aside your toxicity for five minutes, you are the one who should be locked out of the fighting game community, not the ones you quite proudly call a skill issue and a retard. While simply typing that word makes me sick, bleeping it out would just minimize the damaging impact this type of toxicity has on people who are on the receiving end of it. I've seen that toxicity for myself as a disabled gamer and it's why I've point blank refused to play multiplayer fighting games since 2016.
+The last three keys play the current character's Critical Art, V-Skill or V-Trigger. They are meant for players who find complex inputs hard, such as players with fine motor or cognitive disabilities. The macros send ordinary keyboard input to the game, so use them offline only. In online matches, other players may treat this as cheating.
+
+SSFV was built with a simple rule: if you cannot put aside your toxicity for five minutes, you are the one who should be locked out of the fighting game community, not the people you call a skill issue and a retard. While simply typing that word makes me sick, bleeping it out would minimize the damaging impact that this type of language has on those on the receiving end. I have seen that toxicity myself as a disabled gamer, and it is why I have point blank refused to play multiplayer fighting games since 2016.
 
 ## Character radar
 
-SSFV features a character radar that allows you to easily gage where your opponent is relative to your position on the field through constant beeps that change in pitch and speed. The faster these beeps, the closer you are to your opponent. The higher the pitch, the higher your opponent is above you, E.G. if you're crouching or the opponent is in the air. Control + Shift + D gives you a spoken description of your opponent's relative position, E.G. to the left and below you.
+The character radar plays short beeps during a fight so you can tell where your opponent is. The beeps get faster as your opponent gets closer. The pitch rises as your opponent goes above you, such as when you crouch or your opponent jumps. The beeps also pan to your opponent's side.
+
+Press Ctrl+Shift+P to turn the radar on or off. Press Ctrl+Shift+D to hear your opponent's position in words, such as "to the left and below you".
 
 ## Settings
 
-`ssfv.ini` sits beside the DLL.
+`ssfv.ini` sits beside the mod in the game folder. Open it in a text editor such as Notepad. Save your changes and restart the game to apply them.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `narration` | 1 | Menu narration at startup |
-| `poll_ms` | 80 | How often the screen is read |
-| `scan_ms` | 400 | How often the heap is swept for new text fields |
-| `announce_delay_ms` | 80 | Settle time before a selection is spoken |
-| `speech_backend` | `auto` | `auto` lets Prism choose; a Prism backend name selects it; `sapi` uses Windows SAPI |
-| `speech_rate` | 0 | SAPI rate, -10 to 10 |
+| `narration` | 1 | Read menus aloud when the game starts |
+| `poll_ms` | 80 | How often the mod checks the screen, in milliseconds |
+| `scan_ms` | 400 | How often the mod looks for new on-screen text, in milliseconds. Lower is faster but uses more CPU |
+| `announce_delay_ms` | 80 | How long a selection must stay still before it is spoken, in milliseconds |
+| `speech_backend` | `auto` | `auto` lets Prism choose the screen reader or voice. A Prism backend name such as `nvda` or `jaws` forces that backend. `sapi` uses Windows speech directly |
+| `speech_rate` | 0 | Windows speech rate, from -10 to 10. Prism ignores it |
 | `narrate_in_background` | 0 | Keep reading when the game is not in focus |
-| `log_fields` | 0 | Write every field of every announcement to the log |
-| `read_blurbs` | 0 | Read long descriptive blurbs, such as Arcade path stories |
+| `log_fields` | 0 | Write every field of every announcement to the log, for testing |
+| `read_blurbs` | 0 | Read long descriptions, such as Arcade character stories |
 
-Set the speech backend under `[general]`, for example:
+Speech output is set under `[general]`. Use `auto` to let Prism pick a backend, a Prism backend name such as `nvda` or `jaws` to force that screen reader, or `sapi` to use Windows speech directly.
 
 ```ini
 [general]
 speech_backend=auto
 ```
 
-Use `auto` to let Prism pick, a Prism backend name such as `nvda` or `jaws`
-to force that reader, or `sapi` for Windows SAPI directly.
+### Radar settings
 
-Radar settings live under `[radar]`: `enabled`, `volume`, `range`, `height`,
-`near_ms`, `far_ms` and `base_hz`. The defaults are 35, 1800, 220, 120, 650
-and 520. `range` and `height` are world units; `near_ms` and `far_ms` are the
-pulse interval at point-blank and full range.
+Radar settings live under `[radar]`. `enabled` turns the radar on or off, and `volume` sets its loudness from 0 to 100. `range` is the width of the stage in world units. `height` is the height difference at which the pitch reaches its top note. `near_ms` and `far_ms` are the time between beeps at point-blank range and at full range, in milliseconds. `base_hz` is the base pitch, in hertz. The defaults are 35, 1800, 220, 120, 650 and 520.
 
-Fight readout keys live under `[hotkeys]`: `your_stats`, `opponent_stats` and
-`fight_clock`. They accept a letter, a digit, `F1` through `F24`, or a named
-key such as `UP`, `DOWN`, `SPACE`, `TAB`, `ENTER`, `INSERT`, `DELETE`, `HOME`,
-`END`, `PAGEUP` or `PAGEDOWN`. The defaults are `H`, `O` and `C`. A key must
-not duplicate another Ctrl+Shift binding.
+### Fight readout keys
+
+Fight readout keys live under `[hotkeys]`: `your_stats`, `opponent_stats` and `fight_clock`. A key can be a letter, a digit, `F1` to `F24`, or `UP`, `DOWN`, `LEFT`, `RIGHT`, `SPACE`, `TAB`, `ENTER`, `INSERT`, `DELETE`, `HOME`, `END`, `PAGEUP` or `PAGEDOWN`. A key cannot be the same as another Ctrl+Shift binding. The defaults are `H`, `O` and `C`.
 
 ```ini
 [hotkeys]
@@ -130,10 +118,13 @@ opponent_stats=O
 fight_clock=C
 ```
 
-Macro settings live under `[macros]`: `enabled`, `critical_key`, `vskill_key`,
-`vtrigger_key`, `step_ms`, `hold_ms`, `critical`, `vskill` and `vtrigger`.
-The first three keys are registered with Ctrl+Shift. The last three are the
-fallback sequences for characters without their own section.
+### Macros
+
+Macro settings live under `[macros]`. `enabled` turns the macros on or off. `critical_key`, `vskill_key` and `vtrigger_key` set the macro keys, which are pressed with Ctrl+Shift. The defaults are `F1`, `F2` and `F3`. `step_ms` is the delay between direction steps, in milliseconds. `hold_ms` is how long a direction in square brackets is held, in milliseconds. `critical`, `vskill` and `vtrigger` are the default inputs for characters without their own section.
+
+The macros assume the game's default keyboard layout: WASD to move, G, H and J for punches, and B, N and M for kicks.
+
+Each character can have a section named `[macros.<name>]`, using the name on the health bar. For example:
 
 ```ini
 [macros.RYU]
@@ -143,18 +134,22 @@ critical=236236P
 critical=[4]646P
 ```
 
-A section is `[macros.<name>]`, using the name on the health bar. Directions
-are numpad directions relative to facing right; the macro reverses them
-whenever the player is facing left. `236` is quarter-circle forward, `214`
-quarter-circle back, `[4]6` charge back then forward, and `720` for two full
-rotations. `P` means heavy punch, `K` heavy kick; `LP`, `MP`,
-`HP`, `LK`, `MK` and `HK` are exact.
+Directions are numpad directions, as if your character faces right. The macro reverses them when your character faces left. `236` is quarter-circle forward, `214` is quarter-circle back, `[4]6` is charge back then forward, and `720` is two full rotations. `P` is heavy punch and `K` is heavy kick. `LP`, `MP`, `HP`, `LK`, `MK` and `HK` are exact buttons.
 
-The INI ships a Critical Art preset for every character with a fixed input.
-V-Skill and V-Trigger still come from the defaults for everyone. Eleven copies
-its opponent, so it has no Critical Art section; Guile's preset charges
-back once for his `4646P` motion, and Zangief's `720P` expands to two full
-rotations.
+`ssfv.ini` includes a Critical Art section for every character with a fixed input. V-Skill and V-Trigger use the default inputs for every character. Eleven copies the opponent's move, so it has no Critical Art section. Guile's preset charges back once for his `4646P` motion, and Zangief's `720P` expands to two full rotations.
 
-Log: `ssfv-native.log`, beside the DLL. It records the speech backend,
-each sweep, the build check and every announcement.
+## Log
+
+SSFV writes a log to `ssfv-native.log` beside the DLL. It records the speech backend, each screen check and each announcement. Set `log_fields=1` in `ssfv.ini` to include every field of every announcement. This is only for testing.
+
+## Supporting Seediffusion
+
+SSFV and other Seediffusion programs are free of charge. Donations and contributions are appreciated, as they help keep Seediffusion alive and support the development of present and future Seediffusion projects.
+
+* [Ko-Fi](https://ko-fi.com/seediffusion)
+* [Patreon](https://patreon.com/seediffusion)
+
+If you cannot give financial support, sharing the mod also helps.
+
+* [Visit the Seediffusion website](https://seedy.cc/)
+* [Follow Seediffusion on Mastodon](https://tweesecake.social/@seediffusion)
