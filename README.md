@@ -76,7 +76,7 @@ SSFV was built with a simple rule: if you cannot put aside your toxicity for fiv
 
 ## Character radar
 
-The character radar plays short beeps during a fight so you can tell where your opponent is. The beeps get faster as your opponent gets closer. The pitch rises as your opponent goes above you, such as when you crouch or your opponent jumps. The beeps also pan to your opponent's side.
+The character radar plays short beeps during a fight so you can tell where your opponent is. The beeps get faster as your opponent gets closer. The pitch rises as your opponent goes above you, such as when you crouch or your opponent jumps. The beeps also pan to your opponent's side. I.E. if you hear the beeps in your right ear, your opponent is to the right.
 
 Press Ctrl+Shift+P to turn the radar on or off. Press Ctrl+Shift+D to hear your opponent's position in words, such as "to the left and below you".
 
@@ -142,14 +142,12 @@ Directions are numpad directions, as if your character faces right. The macro re
 
 SSFV writes a log to `ssfv-native.log` beside the DLL. It records the speech backend, each screen check and each announcement. Set `log_fields=1` in `ssfv.ini` to include every field of every announcement. This is only for testing.
 
-## Supporting Seediffusion
+## Supporting Seedy
 
-SSFV and other Seediffusion programs are free of charge. Donations and contributions are appreciated, as they help keep Seediffusion alive and support the development of present and future Seediffusion projects.
+Please consider making a small donation to support the hours of work and testing that goes into making this awesome fighting game as accessible as possible for the blind.
 
+* [GitHub Sponsors](https://github.com/sponsors/seedy60)
 * [Ko-Fi](https://ko-fi.com/seediffusion)
 * [Patreon](https://patreon.com/seediffusion)
 
-If you cannot give financial support, sharing the mod also helps.
-
-* [Visit the Seediffusion website](https://seedy.cc/)
-* [Follow Seediffusion on Mastodon](https://tweesecake.social/@seediffusion)
+If you cannot give financial support, simply sharing the mod around also helps.
