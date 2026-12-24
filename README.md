@@ -21,7 +21,7 @@ The mod is written in C++ and runs directly inside the game. Copy a few files in
 
 ## Download
 
-Download the latest SSFV release](https://github.com/seedy60/SSFV/releases/latest/download/SSFV.zip).
+[Download the latest SSFV release](https://github.com/seedy60/SSFV/releases/latest/download/SSFV.zip).
 
 ## Installing
 
