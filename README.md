@@ -47,6 +47,18 @@ If `xinput1_3.dll` already exists in the game folder, for example from SF5DInput
 
 Then run `.\install.ps1` to copy the mod into the game folder. The script accepts `-GamePath` if your game is somewhere else.
 
+## Getting past the legal stuff
+
+When you run Street Fighter V for the very first time, you have to agree to the Capcom license agreement and privacy policy. SSFV reads these screens.
+
+For the license agreement, simply scroll left to I aggree and hit A on an Xbox controller, X on a Playstation controller.
+
+For the privacy policy, the mod will read the first paragraph of text. Hold Down Arrow on the D pad for about five seconds until you hear a clicking sound from the game, scroll left until you hear I agree, and hit A or X.
+
+After you agree to the legal stuff that nobody reads, some informational pop-ups will appear regarding the game and its features compared to the previous title. There are quite a few of these pop-ups. Twenty of them to be exact. Press B or Circle nineteen times, then press A or X to close the health advisory.
+
+If you're connected to the Capcom Fighters Network, you might see two or three current missions pop-ups when you load the game. Press B or Circle to dismiss them.
+
 ## Keys
 
 The hotkeys work while Street Fighter V has focus. They are released when you switch to another program, so other programs can still use the same keys. The fight readout keys can be changed in `ssfv.ini`. The table shows the default keys.
@@ -70,7 +82,7 @@ The hotkeys work while Street Fighter V has focus. They are released when you sw
 | Ctrl+Shift+F2 | Play the current character's V-Skill macro |
 | Ctrl+Shift+F3 | Play the current character's V-Trigger macro |
 
-The last three keys play the current character's Critical Art, V-Skill or V-Trigger. They are meant for players who find complex inputs hard, such as players with fine motor or cognitive disabilities. The macros send ordinary keyboard input to the game, so use them offline only. In online matches, other players may treat this as cheating.
+The last three keys play the current character's Critical Art, V-Skill or V-Trigger. They are meant for players who find complex inputs hard, such as players with fine motor or cognitive disabilities. Furthermore, they do not simply play the game for you. You still have to do basic attacks. You still have to combo and chain your attacks. You still have to block, jump, dodge and weave to defend yourself. You still have to plan for the best moment to pull off a super move.
 
 SSFV was built with a simple rule: if you cannot put aside your toxicity for five minutes, you are the one who should be locked out of the fighting game community, not the people you call a skill issue and a retard. While simply typing that word makes me sick, bleeping it out would minimize the damaging impact that this type of language has on those on the receiving end. I have seen that toxicity myself as a disabled gamer, and it is why I have point blank refused to play multiplayer fighting games since 2016.
 

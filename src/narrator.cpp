@@ -53,6 +53,10 @@ std::vector<std::wstring> g_lastLines;
 int g_reviewIndex = -1;
 std::wstring g_lastKey;
 std::wstring g_lastSpokenSelection;
+std::wstring g_lastSpokenPanelTitle;
+std::wstring g_lastResultKey;
+std::wstring g_pendingResult;
+Clock::time_point g_pendingResultAt;
 bool g_selectionMoved = false;
 std::wstring g_pendingKey;
 std::wstring g_pendingGridKey;
@@ -91,6 +95,20 @@ std::set<std::wstring> g_previousShown;
 std::set<std::wstring> g_creditsSpoken;
 std::vector<std::wstring> g_pendingTexts;
 Clock::time_point g_pendingTextsAt;
+bool g_privacyAnnounced = false;
+Clock::time_point g_privacyLastSeen = Clock::time_point::min();
+bool g_noticeActive = false;
+std::wstring g_noticeKey;
+std::wstring g_noticeLastKey;
+Clock::time_point g_noticeAt = Clock::time_point::min();
+std::wstring g_mainMenuFocus;
+std::wstring g_mainMenuFocusDesc;
+std::wstring g_mainMenuPendingKey;
+std::wstring g_mainMenuLastKey;
+Clock::time_point g_mainMenuAt = Clock::time_point::min();
+bool g_mainMenuActive = false;
+Clock::time_point g_mainMenuSeenAt = Clock::time_point::min();
+bool g_mainMenuEntrySpoken = false;
 Clock::time_point g_lastSpokenAt;
 std::wstring g_lastQuestion;
 std::wstring g_lastPanelContext;
@@ -338,6 +356,19 @@ std::vector<Field> onScreen(const std::vector<Field>& fields) {
     return shown;
 }
 
+// The privacy policy's long body is drawn with an effective alpha of zero
+// while its buttons carry an opaque selection. That body is the screen, not a
+// remnant of the previous one, so it must survive dropFaded.
+bool privacyPolicyScreen(const std::vector<Field>& shown) {
+    for (const auto& field : shown) {
+        const std::wstring t = trim(field.text);
+        // The heading drops when a gold button is focused; the link button
+        // stays opaque and identifies the same screen.
+        if (t == L"Privacy Policy" || t == L"View Privacy Policy") return true;
+    }
+    return false;
+}
+
 // Some screens draw their visible text with an effective alpha of zero. Once a
 // screen also has a normal, opaque selection, any zero-alpha text left behind
 // belongs to the screen it came from: the Arcade path cards were still being
@@ -354,8 +385,15 @@ void dropFaded(std::vector<Field>& shown) {
         }
     }
     if (!opaqueSelection) return;
+    // On the privacy policy screen the long body is the content even at zero
+    // alpha, while short faded labels still belong to the screen it came from.
+    const bool privacy = privacyPolicyScreen(shown);
     shown.erase(std::remove_if(shown.begin(), shown.end(),
-                              [](const Field& field) { return field.tint[3] <= 0.01f; }),
+                              [privacy](const Field& field) {
+                                  if (field.tint[3] > 0.01f) return false;
+                                  if (privacy) return field.text.size() < 80;
+                                  return true;
+                              }),
                 shown.end());
 }
 
@@ -543,6 +581,40 @@ std::wstring optionScreenTitle(const std::vector<Field>& shown) {
         }
     }
     return {};
+}
+
+// The Network Match Fight Request Settings screen opens over the pause menu
+// (and from the main menu). Its title field sits in the left panel; the pause
+// row that opened it stays gold behind the panel and has the same text, so do
+// not repeat that title before every row.
+bool networkFightRequestSettings(const std::vector<Field>& shown) {
+    bool title = false;
+    bool heading = false;
+    for (const auto& field : shown) {
+        const std::wstring text = trim(field.text);
+        if (text == L"Network Match Fight Request Settings" && field.x < 300.0f &&
+            field.y < 300.0f) {
+            title = true;
+        }
+        if (text == L"Fight Request Settings" && field.x < 300.0f && field.y < 400.0f) {
+            heading = true;
+        }
+    }
+    return title && heading;
+}
+
+// Footer descriptions of the rows inside Network Match Fight Request Settings.
+// They arrive a poll before the panel repaints, while the pause menu row that
+// opened the screen is still the only gold field.
+bool fightRequestSettingsFooter(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return t.rfind(L"Set to \"ON\" to automatically search for opponents", 0) == 0 ||
+           t.rfind(L"Specify your opponents' hardware.", 0) == 0 ||
+           t.rfind(L"Limits opponents you are matched with", 0) == 0 ||
+           t.rfind(L"Adjust the settings for accepting match-ups mid-battle", 0) == 0 ||
+           t.rfind(L"Adjust the basic settings for the characters, stages, and titles",
+                   0) == 0 ||
+           t.rfind(L"Apply current settings and close the setting window.", 0) == 0;
 }
 
 // Skip the credits handler while an OPTIONS sub-screen is open. Its menu row
@@ -1209,6 +1281,763 @@ bool handleTipsScreen(const std::vector<Field>& shown, Clock::time_point now) {
     return true;
 }
 
+// A policy body is one long block. Automatic narration says only its first
+// screenful: one or two sentences up to about 420 characters, ending on a
+// sentence boundary. Read All has the full text.
+std::wstring policyExcerpt(const std::wstring& text) {
+    const std::wstring t = spoken(text);
+    if (t.empty()) return t;
+    const size_t cap = 420;
+    size_t end = 0;
+    for (size_t i = 40; i < t.size() && i < cap; ++i) {
+        if (t[i] != L'.' && t[i] != L'!' && t[i] != L'?') continue;
+        size_t next = i + 1;
+        while (next < t.size() && t[next] == L' ') ++next;
+        const bool boundary =
+            next == t.size() || iswupper(t[next]) || iswdigit(t[next]);
+        if (!boundary) continue;
+        if (next > cap) break;
+        end = next;
+        if (end >= 200) break;
+    }
+    if (end != 0) return trim(t.substr(0, end));
+    if (t.size() <= cap) return t;
+    size_t cut = t.rfind(L' ', cap);
+    if (cut == std::wstring::npos || cut < 40) cut = cap;
+    return trim(t.substr(0, cut));
+}
+
+void resetMainMenuBanner() {
+    g_mainMenuFocus.clear();
+    g_mainMenuFocusDesc.clear();
+    g_mainMenuPendingKey.clear();
+    g_mainMenuLastKey.clear();
+    g_mainMenuAt = Clock::time_point::min();
+    g_mainMenuActive = false;
+    g_mainMenuSeenAt = Clock::time_point::min();
+    g_mainMenuEntrySpoken = false;
+}
+
+// Two fields belong to the same panel when their chains meet within the
+// panel's few levels above them.
+bool sharesPanel(const Field& a, const Field& b) {
+    const size_t limitA = std::min<size_t>(a.chain.size(), 6);
+    const size_t limitB = std::min<size_t>(b.chain.size(), 6);
+    for (size_t i = 1; i < limitA; ++i) {
+        if (!a.chain[i]) continue;
+        for (size_t j = 1; j < limitB; ++j) {
+            if (a.chain[i] == b.chain[j]) return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::vector<std::wstring>> noticeBlocks(const std::wstring& text) {
+    std::vector<std::vector<std::wstring>> blocks;
+    std::vector<std::wstring> block;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find_first_of(L"\r\n", start);
+        if (end == std::wstring::npos) end = text.size();
+        const std::wstring line = trim(text.substr(start, end - start));
+        if (line.empty()) {
+            if (!block.empty()) {
+                blocks.push_back(block);
+                block.clear();
+            }
+        } else {
+            block.push_back(line);
+        }
+        if (end == text.size()) break;
+        start = end + 1;
+        if (start < text.size() && (text[start] == L'\r' || text[start] == L'\n') &&
+            text[start] != text[end]) {
+            ++start;
+        }
+    }
+    if (!block.empty()) blocks.push_back(block);
+    return blocks;
+}
+
+std::wstring joinAnd(const std::vector<std::wstring>& names) {
+    if (names.empty()) return {};
+    if (names.size() == 1) return names[0];
+    std::wstring out;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (i) out += (i + 1 == names.size() ? L" and " : L", ");
+        out += names[i];
+    }
+    return out;
+}
+
+// The brief of a login notice: its title, each entry's name (once), whose
+// costumes an Extra Battle offers, and its Close button. Deadlines and
+// rewards stay in the text for Read All.
+std::vector<std::wstring> noticeBrief(const std::wstring& title, const std::wstring& body,
+                                      const std::wstring& closeText) {
+    std::vector<std::wstring> lines;
+    if (!title.empty()) lines.push_back(title);
+    struct Entry {
+        std::wstring name;
+        std::vector<std::wstring> owners;
+    };
+    std::vector<Entry> entries;
+    for (const auto& block : noticeBlocks(body)) {
+        if (block.empty()) continue;
+        const std::wstring name = spoken(block[0]);
+        if (name.empty()) continue;
+        Entry* entry = nullptr;
+        for (auto& existing : entries) {
+            if (existing.name == name) {
+                entry = &existing;
+                break;
+            }
+        }
+        if (!entry) {
+            entries.push_back({name, {}});
+            entry = &entries.back();
+        }
+        for (size_t i = 1; i < block.size(); ++i) {
+            if (block[i].rfind(L"Costume:", 0) != 0) continue;
+            const std::wstring rest = trim(block[i].substr(8));
+            const size_t colon = rest.find(L':');
+            if (colon == std::wstring::npos) continue;
+            const std::wstring owner = trim(rest.substr(0, colon));
+            if (!owner.empty() &&
+                std::find(entry->owners.begin(), entry->owners.end(), owner) ==
+                    entry->owners.end()) {
+                entry->owners.push_back(owner);
+            }
+        }
+    }
+    for (const auto& entry : entries) {
+        lines.push_back(entry.name);
+        if (!entry.owners.empty()) lines.push_back(L"For " + joinAnd(entry.owners));
+    }
+    if (entries.empty()) {
+        std::wstring first = spoken(body);
+        if (first.size() > 300) {
+            const size_t cut = first.rfind(L' ', 300);
+            first = first.substr(0, cut == std::wstring::npos ? 300 : cut);
+        }
+        if (!first.empty()) lines.push_back(first);
+    }
+    if (!closeText.empty()) lines.push_back(closeText);
+    return lines;
+}
+
+// After a server login, two notice panels follow over the main menu. Each has
+// a title drawn at zero alpha, one scrolling text of entries with DEADLINE
+// lines, and one plain Close button. Read the brief once while the panel is up
+// and hold the main menu behind it until it closes.
+bool handleNoticeScreen(const std::vector<Field>& stageShown, Clock::time_point now) {
+    const Field* list = nullptr;
+    const Field* close = nullptr;
+    for (const auto& field : stageShown) {
+        if (field.text.find(L"DEADLINE:") == std::wstring::npos) continue;
+        for (const auto& other : stageShown) {
+            if (trim(other.text) != L"Close") continue;
+            if (!sharesPanel(field, other)) continue;
+            list = &field;
+            close = &other;
+            break;
+        }
+        if (list) break;
+    }
+    if (!list) {
+        // The notice text can paint a poll before its Close button joins the
+        // same panel. Keep its paragraph out of the generic path meanwhile.
+        for (const auto& field : stageShown) {
+            if (field.text.find(L"DEADLINE:") == std::wstring::npos) continue;
+            if (field.y >= 400.0f && field.y <= 480.0f && field.x >= 400.0f &&
+                field.x < 800.0f) {
+                g_pendingTexts.clear();
+                return true;
+            }
+        }
+        if (g_noticeActive) {
+            g_noticeActive = false;
+            g_noticeKey.clear();
+            g_noticeLastKey.clear();
+            g_noticeAt = Clock::time_point::min();
+            g_lastKey.clear();
+            g_pendingKey.clear();
+            g_pendingTexts.clear();
+            resetMainMenuBanner();
+        }
+        return false;
+    }
+    g_noticeActive = true;
+    resetMainMenuBanner();
+
+    std::wstring title;
+    const uintptr_t holder = list->chain.size() >= 2 ? list->chain[1] : 0;
+    if (holder) {
+        for (const auto& field : stageShown) {
+            if (&field == list || &field == close) continue;
+            if (std::find(field.chain.begin(), field.chain.end(), holder) ==
+                field.chain.end()) {
+                continue;
+            }
+            const std::wstring t = trim(field.text);
+            if (t.empty() || t.size() > 80 || t.find_first_of(L"\r\n") != std::wstring::npos)
+                continue;
+            if (!worthAnnouncing(t)) continue;
+            title = spoken(t);
+            break;
+        }
+    }
+    const std::vector<std::wstring> lines =
+        noticeBrief(title, list->text, close ? trim(close->text) : std::wstring());
+    if (lines.empty()) return true;
+    const std::wstring key = join(lines);
+    if (key != g_noticeKey) {
+        g_noticeKey = key;
+        g_noticeAt = now + std::chrono::milliseconds(
+                               g_config.announceDelayMs < 500 ? 500 : g_config.announceDelayMs);
+        return true;
+    }
+    if (now < g_noticeAt || key == g_noticeLastKey) return true;
+    say(lines, true);
+    g_noticeLastKey = key;
+    g_pendingTexts.clear();
+    return true;
+}
+
+bool mainMenuItemName(const std::wstring& text) {
+    std::wstring t = trim(text);
+    for (wchar_t& c : t) c = static_cast<wchar_t>(towupper(c));
+    static const wchar_t* kNames[] = {
+        L"ARCADE",        L"STORY",        L"VERSUS",  L"CHALLENGES",
+        L"TRAINING",      L"BATTLE SETTINGS", L"CFN",  L"SHOP",
+        L"BATTLE LOUNGE", L"RANKED MATCH", L"CASUAL MATCH", L"OPTIONS",
+        L"GALLERY",       L"MESSAGE LOG",  L"LOGIN",   L"EXIT",
+    };
+    for (const wchar_t* name : kNames) {
+        if (t == name) return true;
+    }
+    return false;
+}
+
+bool mainMenuBannerField(const Field& field) {
+    return std::fabs(field.y - 452.0f) <= 3.0f && field.x >= 500.0f && field.x < 1100.0f;
+}
+
+bool mainMenuDescriptionField(const Field& field) {
+    return field.x >= 80.0f && field.x < 220.0f && field.y >= 960.0f && field.y < 1040.0f;
+}
+
+// An advert title in the banner or its date line along the top. Neither is a
+// menu move, and the rotating adverts must never be spoken.
+bool mainMenuAdvertField(const Field& field) {
+    const std::wstring t = trim(field.text);
+    if (t.empty()) return false;
+    if (mainMenuBannerField(field)) return !mainMenuItemName(t);
+    if (std::fabs(field.y - 191.0f) <= 4.0f) return true;
+    return false;
+}
+
+// Keep the main menu visit across repaints, and start a fresh one after a real
+// absence so the entry line is said again when returning to the menu.
+void noteMainMenu(const std::vector<Field>& shown, Clock::time_point now) {
+    if (isMainMenu(shown)) {
+        if (!g_mainMenuActive) {
+            g_mainMenuActive = true;
+            g_mainMenuFocus.clear();
+            g_mainMenuFocusDesc.clear();
+            g_mainMenuPendingKey.clear();
+            g_mainMenuLastKey.clear();
+            g_mainMenuAt = Clock::time_point::min();
+            g_mainMenuEntrySpoken = false;
+        }
+        g_mainMenuSeenAt = now;
+    } else if (g_mainMenuActive &&
+               now - g_mainMenuSeenAt > std::chrono::milliseconds(1500)) {
+        resetMainMenuBanner();
+    }
+}
+
+// The main menu's cursor can start on the advert banner (after the login
+// notices close) or on the icon row, where no mode is gold. Only a real mode
+// or icon name with its description is spoken; an advert and its rotating
+// date and description are never read. The top icon in that row (the
+// megaphone, which opens the Information section) shows only adverts in the
+// banner, so it has no name of its own in the field; it is read as
+// "Information" instead. Say "Main menu." once on entry when an advert is
+// what the banner shows.
+bool handleMainMenuBanner(const std::vector<Field>& shown, Clock::time_point now) {
+    if (!isMainMenu(shown)) return false;
+    if (!g_mainMenuActive) noteMainMenu(shown, now);
+    const Field* banner = nullptr;
+    const Field* description = nullptr;
+    for (const auto& field : shown) {
+        const std::wstring t = trim(field.text);
+        if (t.empty() || !worthAnnouncing(t)) continue;
+        if (mainMenuBannerField(field)) {
+            if (!banner || t.size() > trim(banner->text).size()) banner = &field;
+        } else if (mainMenuDescriptionField(field)) {
+            if (!description) description = &field;
+        }
+    }
+    if (!banner) return true;
+    const std::wstring bannerText = spoken(banner->text);
+    const std::wstring descText = description ? spoken(description->text) : L"";
+    if (g_config.logFields) {
+        static std::wstring loggedBanner;
+        const std::wstring sig = bannerText + L" | " + descText;
+        if (sig != loggedBanner) {
+            loggedBanner = sig;
+            logLine(L"main menu banner: " + sig);
+        }
+    }
+    // There is no gold row here. Clear the selection key so a mode row can be
+    // read again when the cursor comes back to it from the icon column.
+    g_lastKey.clear();
+    const int settleMs = g_config.announceDelayMs;
+    if (mainMenuItemName(bannerText)) {
+        const std::wstring key = bannerText + L"\x1f" + descText;
+        if (key != g_mainMenuPendingKey) {
+            g_mainMenuPendingKey = key;
+            g_mainMenuAt = now + std::chrono::milliseconds(settleMs);
+            g_lastFooter.clear();
+            g_lastSpokenSelection.clear();
+            return true;
+        }
+        if (now < g_mainMenuAt) return true;
+        if (bannerText == g_mainMenuFocus && key == g_mainMenuLastKey) {
+            g_mainMenuEntrySpoken = true;
+            return true;
+        }
+        std::vector<std::wstring> lines{bannerText};
+        if (!descText.empty()) lines.push_back(descText);
+        if (!recentlySaid(lines)) say(lines, true);
+        g_mainMenuFocus = bannerText;
+        g_mainMenuFocusDesc = descText;
+        g_mainMenuLastKey = key;
+        g_mainMenuEntrySpoken = true;
+        g_lastFooter = descText;
+        g_lastSpokenSelection = bannerText;
+        g_pendingTexts.clear();
+        return true;
+    }
+    // The banner shows an advert. While a named icon stays under the cursor,
+    // its name is replaced by rotating adverts and the description stays the
+    // same. That is not a move to Information.
+    if (!g_mainMenuFocus.empty() && g_mainMenuFocus != L"Information" &&
+        descText == g_mainMenuFocusDesc) {
+        return true;
+    }
+    if (g_mainMenuFocus == L"Information") {
+        // Sitting on the Information icon: its adverts keep rotating, so do
+        // not say it again until the cursor leaves and comes back.
+        return true;
+    }
+    if (!g_mainMenuEntrySpoken) {
+        g_mainMenuEntrySpoken = true;
+        std::vector<std::wstring> entry{L"Main menu."};
+        entry.push_back(L"Information.");
+        say(entry, true);
+        g_pendingTexts.clear();
+        g_mainMenuFocus = L"Information";
+        g_mainMenuFocusDesc = descText;
+        g_mainMenuPendingKey.clear();
+        g_mainMenuLastKey.clear();
+        g_lastFooter.clear();
+        g_lastSpokenSelection.clear();
+        return true;
+    }
+    // Reached from a mode or a named icon: the advert banner with no name is
+    // the Information icon. Wait for its description to settle before saying
+    // so, in case another icon's name is about to paint.
+    const std::wstring key = L"Information\x1f" + descText;
+    if (key != g_mainMenuPendingKey) {
+        g_mainMenuPendingKey = key;
+        g_mainMenuAt = now + std::chrono::milliseconds(settleMs);
+        g_lastFooter.clear();
+        g_lastSpokenSelection.clear();
+        return true;
+    }
+    if (now < g_mainMenuAt) return true;
+    say({L"Information."}, true);
+    g_mainMenuFocus = L"Information";
+    g_mainMenuFocusDesc = descText;
+    g_mainMenuLastKey = key;
+    g_lastFooter.clear();
+    g_lastSpokenSelection = L"Information";
+    g_pendingTexts.clear();
+    return true;
+}
+
+// The privacy policy's body is the same long text field that was already on
+// the EULA screen, so it never looks new and was only read when a button took
+// focus. Read its first paragraph on entry instead, then leave the buttons to
+// the normal focus path; g_lastQuestion keeps the body from being repeated as
+// their prompt.
+bool handlePrivacyPolicy(const std::vector<Field>& shown, Clock::time_point now) {
+    if (!privacyPolicyScreen(shown)) {
+        // A repaint can drop the title or buttons for a poll. Only a screen
+        // that is really gone should allow the body to be read again.
+        if (g_privacyAnnounced && g_privacyLastSeen != Clock::time_point::min() &&
+            now - g_privacyLastSeen > std::chrono::seconds(1)) {
+            g_privacyAnnounced = false;
+            g_privacyLastSeen = Clock::time_point::min();
+        }
+        return false;
+    }
+    g_privacyLastSeen = now;
+    if (g_privacyAnnounced) return false;
+
+    const Field* body = nullptr;
+    std::wstring title;
+    std::vector<std::wstring> buttons;
+    for (const auto& field : shown) {
+        const std::wstring text = trim(field.text);
+        if (field.text.size() > 400) {
+            if (!body || field.text.size() > body->text.size()) body = &field;
+            continue;
+        }
+        if (text == L"Privacy Policy") {
+            title = text;
+        } else if (text == L"I Agree" || text == L"I Disagree" ||
+                   text == L"View Privacy Policy") {
+            if (std::find(buttons.begin(), buttons.end(), text) == buttons.end()) {
+                buttons.push_back(text);
+            }
+        }
+    }
+    if (!body) return false;
+
+    const std::wstring key = L"privacy\x1f" + body->text;
+    if (key != g_pendingKey) {
+        g_pendingKey = key;
+        g_pendingAt = now + std::chrono::milliseconds(
+                                 g_config.announceDelayMs < 500 ? 500
+                                                               : g_config.announceDelayMs);
+        return true;
+    }
+    if (now < g_pendingAt) return true;
+
+    std::vector<std::wstring> lines;
+    if (!title.empty()) lines.push_back(title);
+    lines.push_back(policyExcerpt(body->text));
+    for (const auto& text : buttons) lines.push_back(text);
+    say(lines, true);
+    g_lastQuestion = join({body->text});
+    g_pendingTexts.clear();
+    // These fields were just read; only a genuinely new prompt over this
+    // screen should go through the new-text path.
+    for (const auto& field : shown) g_previousShown.insert(keyFor(field));
+    g_privacyAnnounced = true;
+    return true;
+}
+
+// The match result screen gives each side a column: the side's name, WIN or
+// LOSE, Wins and Win Streak, and below them both fighters and the win ratio.
+// Reading the columns as new screen text produced a contradiction after a
+// loss ("RESULT. PLAYER 1. WIN", the loser's name joined with the winner's
+// mark); filtering them by alpha made the screen read only when that alpha
+// happened to be non-zero. Read the columns as one summary instead, once they
+// are complete, and keep their raw labels out of the generic text path.
+bool resultHeading(const std::wstring& text) {
+    return trim(text) == L"RESULT";
+}
+
+bool resultOutcome(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return t == L"WIN" || t == L"LOSE";
+}
+
+bool resultLabel(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return resultHeading(t) || resultOutcome(t) || t == L"PLAYER 1" || t == L"PLAYER 2" ||
+           t == L"CPU" || t == L"DRAW" || t == L"Wins" || t == L"Win Streak" ||
+           t == L"Win Ratio";
+}
+
+// The side names are labels in the raw text path but the names the summary
+// pairs with each column.
+bool resultSideName(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return t == L"PLAYER 1" || t == L"PLAYER 2" || t == L"CPU" || t == L"YOU";
+}
+
+bool resultHeadingVisible(const std::vector<Field>& shown) {
+    for (const auto& field : shown) {
+        if (resultHeading(field.text)) return true;
+    }
+    return false;
+}
+
+bool resultNumber(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    bool digit = false;
+    for (wchar_t c : t) {
+        if (iswdigit(c)) {
+            digit = true;
+            continue;
+        }
+        if (c == L',' || c == L'+' || c == L'-') continue;
+        return false;
+    }
+    return digit;
+}
+
+bool resultCount(const std::wstring& text, int& value) {
+    const std::wstring t = trim(text);
+    if (t.empty() || t.size() > 4) return false;
+    for (wchar_t c : t) {
+        if (!iswdigit(c)) return false;
+    }
+    value = std::stoi(t);
+    return true;
+}
+
+bool resultPercent(const std::wstring& text, double& value) {
+    const std::wstring t = trim(text);
+    if (t.size() < 2 || t.back() != L'%') return false;
+    double number = 0.0;
+    double place = 0.0;
+    bool dot = false;
+    bool digit = false;
+    for (size_t i = 0; i + 1 < t.size(); ++i) {
+        const wchar_t c = t[i];
+        if (iswdigit(c)) {
+            digit = true;
+            if (dot) {
+                place = place == 0.0 ? 0.1 : place * 0.1;
+                number += (c - L'0') * place;
+            } else {
+                number = number * 10 + (c - L'0');
+            }
+        } else if (c == L'.' && !dot) {
+            dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (!digit) return false;
+    value = number;
+    return true;
+}
+
+std::wstring percentWords(double value) {
+    wchar_t buffer[32]{};
+    swprintf_s(buffer, L"%.2f", value);
+    std::wstring text = buffer;
+    while (!text.empty() && text.back() == L'0') text.pop_back();
+    if (!text.empty() && text.back() == L'.') text.pop_back();
+    return text.empty() ? L"0" : text;
+}
+
+// The fields of the result movie, or of the whole screen when its heading and
+// columns are drawn by different movies. A previous match's movie is left
+// behind cut loose; it is not rooted, so onScreen has already dropped it.
+bool resultScreenFields(const std::vector<Field>& shown, std::vector<Field>& fields,
+                        uintptr_t& movie) {
+    fields.clear();
+    movie = 0;
+    for (const auto& field : shown) {
+        if (!resultHeading(field.text) || field.chain.empty()) continue;
+        const uintptr_t root = field.chain.back();
+        for (const auto& other : shown) {
+            if (other.chain.empty() || other.chain.back() != root) continue;
+            if (!resultOutcome(other.text)) continue;
+            movie = root;
+            break;
+        }
+        if (movie) break;
+    }
+    if (movie) {
+        for (const auto& field : shown) {
+            if (!field.chain.empty() && field.chain.back() == movie) fields.push_back(field);
+        }
+        return true;
+    }
+    bool heading = false;
+    bool outcome = false;
+    for (const auto& field : shown) {
+        if (resultHeading(field.text)) heading = true;
+        if (resultOutcome(field.text)) outcome = true;
+    }
+    if (!heading || !outcome) return false;
+    fields = shown;
+    return true;
+}
+
+// The columns, summed up: "PLAYER 1 loses. Wins 1 to 2. Win streak 0 to 1.
+// Win ratio 33.33 to 66.67 percent." The outcome and names arrive first; the
+// wins, streak and ratio follow, so the line is built only when what it needs
+// is on screen.
+void readResultScreen(const std::vector<Field>& fields, std::wstring& line) {
+    line.clear();
+    std::vector<const Field*> sides;
+    for (const auto& field : fields) {
+        if (!resultOutcome(field.text)) continue;
+        bool duplicate = false;
+        for (const Field* side : sides) {
+            if (std::fabs(side->x - field.x) <= 3.0f &&
+                std::fabs(side->y - field.y) <= 3.0f) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) sides.push_back(&field);
+    }
+    if (sides.empty() || sides.size() > 2) return;
+    std::sort(sides.begin(), sides.end(),
+              [](const Field* a, const Field* b) { return a->x < b->x; });
+
+    auto sideOf = [&](const Field& field) -> int {
+        int best = -1;
+        int bestDistance = std::numeric_limits<int>::max();
+        bool tie = false;
+        for (size_t i = 0; i < sides.size(); ++i) {
+            const int distance = treeDistance(field.chain, sides[i]->chain);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = static_cast<int>(i);
+                tie = false;
+            } else if (distance == bestDistance) {
+                tie = true;
+            }
+        }
+        return tie ? -1 : best;
+    };
+
+    std::vector<std::wstring> names(sides.size());
+    for (size_t i = 0; i < sides.size(); ++i) {
+        const Field* best = nullptr;
+        float bestDistance = std::numeric_limits<float>::max();
+        for (const auto& field : fields) {
+            if (&field == sides[i]) continue;
+            const std::wstring text = trim(field.text);
+            if (text.empty() || resultNumber(text)) continue;
+            if (resultLabel(text) && !resultSideName(text)) continue;
+            double percent = 0.0;
+            if (resultPercent(text, percent)) continue;
+            if (!worthAnnouncing(text)) continue;
+            if (field.y >= sides[i]->y) continue;
+            // A name and its outcome share a column; a wide tolerance would
+            // pair the loser's name with the winner's mark.
+            if (std::fabs(field.x - sides[i]->x) > 300.0f) continue;
+            const float distance = std::fabs(field.x - sides[i]->x) + (sides[i]->y - field.y);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = &field;
+            }
+        }
+        if (best) names[i] = trim(best->text);
+    }
+    for (const auto& name : names) {
+        if (name.empty()) return;
+    }
+    // With one outcome on screen, trust it only when the column names the
+    // side (PLAYER 1, CPU and so on). A stray fighter name would make the
+    // other side's mark look like this side's.
+    if (sides.size() == 1 && names[0] != L"PLAYER 1" && names[0] != L"PLAYER 2" &&
+        names[0] != L"YOU" && names[0] != L"CPU") {
+        return;
+    }
+
+    std::vector<int> wins(sides.size(), -1);
+    std::vector<int> streaks(sides.size(), -1);
+    auto counts = [&](const wchar_t* label, std::vector<int>& values) {
+        for (const auto& field : fields) {
+            if (trim(field.text) != label) continue;
+            const int side = sideOf(field);
+            if (side < 0) continue;
+            for (const auto& other : fields) {
+                int value = 0;
+                if (!resultCount(other.text, value)) continue;
+                if (other.x <= field.x || other.x - field.x > 600.0f) continue;
+                if (std::fabs(other.y - field.y) > 20.0f) continue;
+                if (sideOf(other) != side) continue;
+                values[static_cast<size_t>(side)] = value;
+                break;
+            }
+        }
+    };
+    counts(L"Wins", wins);
+    counts(L"Win Streak", streaks);
+
+    // A two-column result arrives a piece at a time. Wait for the second
+    // column when the screen carries one, and for the numbers when their
+    // labels are there, so the match is summed up once rather than growing.
+    bool columns = false;
+    bool winsLabel = false;
+    bool streakLabel = false;
+    for (const auto& field : fields) {
+        const std::wstring text = trim(field.text);
+        if (text == L"Wins") winsLabel = true;
+        if (text == L"Win Streak") streakLabel = true;
+        if (text == L"Wins" || text == L"Win Streak" || text == L"Win Ratio") {
+            columns = true;
+        }
+    }
+    if (columns && sides.size() < 2) return;
+    if (winsLabel && (wins[0] < 0 || wins[1] < 0)) return;
+    if (streakLabel && (streaks[0] < 0 || streaks[1] < 0)) return;
+
+    size_t first = 0;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (names[i] == L"PLAYER 1") first = i;
+    }
+    const size_t second = names.size() > 1 ? 1 - first : first;
+    std::vector<std::wstring> outcomes;
+    for (const Field* side : sides) outcomes.push_back(trim(side->text));
+
+    std::vector<std::wstring> parts;
+    if (outcomes.size() > 1 && outcomes[0] != outcomes[1]) {
+        parts.push_back(names[first] + (outcomes[first] == L"WIN" ? L" wins" : L" loses"));
+    } else {
+        for (size_t i = 0; i < outcomes.size(); ++i) {
+            parts.push_back(names[i] + (outcomes[i] == L"WIN" ? L" wins" : L" loses"));
+        }
+    }
+    if (sides.size() > 1 && wins[first] >= 0 && wins[second] >= 0) {
+        parts.push_back(L"Wins " + std::to_wstring(wins[first]) + L" to " +
+                        std::to_wstring(wins[second]));
+    }
+    if (sides.size() > 1 && streaks[first] >= 0 && streaks[second] >= 0) {
+        parts.push_back(L"Win streak " + std::to_wstring(streaks[first]) + L" to " +
+                        std::to_wstring(streaks[second]));
+    }
+    if (sides.size() > 1 && wins[0] >= 0 && wins[1] >= 0) {
+        std::vector<std::pair<double, float>> percentages;
+        for (const auto& field : fields) {
+            double value = 0.0;
+            if (resultPercent(trim(field.text), value)) percentages.push_back({value, field.x});
+        }
+        if (percentages.size() == 2) {
+            std::sort(percentages.begin(), percentages.end(),
+                      [](const auto& a, const auto& b) { return a.second < b.second; });
+            const double a = percentages[0].first;
+            const double b = percentages[1].first;
+            const int total = wins[0] + wins[1];
+            double sideZero = -1.0;
+            if (std::fabs(a - b) < 0.005) {
+                sideZero = a;
+            } else if (total > 0) {
+                const double expected = 100.0 * wins[0] / total;
+                if (std::fabs(a - expected) <= 0.011 &&
+                    std::fabs(b - (100.0 - expected)) <= 0.011) {
+                    sideZero = a;
+                } else if (std::fabs(b - expected) <= 0.011 &&
+                           std::fabs(a - (100.0 - expected)) <= 0.011) {
+                    sideZero = b;
+                }
+            }
+            if (sideZero >= 0.0) {
+                const double playerRatio = first == 0 ? sideZero : 100.0 - sideZero;
+                parts.push_back(L"Win ratio " + percentWords(playerRatio) + L" to " +
+                                percentWords(100.0 - playerRatio) + L" percent");
+            }
+        }
+    }
+    if (parts.empty()) return;
+    line = join(parts) + L".";
+}
+
 // GAME OVER is drawn both as a standalone field and as the final-stage
 // loading overlay's "GAME OVER. TIPS 1" label. The game's announcer already
 // says game over, so the reader should not repeat the heading. If the field
@@ -1238,13 +2067,35 @@ bool versionLabel(const std::wstring& text) {
     return true;
 }
 
+// The launcher paints its title-update status over the boot logo. It arrives
+// a moment after the logo and is not a menu item.
+bool titleUpdateNotice(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return t.rfind(L"Applying Title Update", 0) == 0;
+}
+
 // HUD counters, damage totals and lone symbols are not menu text. Reading
 // every new two- or three-digit field made a fight announce "500", "600" and
 // "70" over the action. A line with no letters and only a few characters is
 // an instrument, not an announcement.
 bool worthAnnouncing(const std::wstring& text) {
+    const std::wstring trimmed = trim(text);
+    if (trimmed == L"invisible") return false;
+    // Scaleform font masks are strings of W and M used to size text.
+    size_t maskLetters = 0;
+    bool mask = true;
+    for (wchar_t c : trimmed) {
+        if (iswspace(c)) continue;
+        const wchar_t upper = static_cast<wchar_t>(towupper(c));
+        if (upper != L'W' && upper != L'M') {
+            mask = false;
+            break;
+        }
+        ++maskLetters;
+    }
+    if (mask && maskLetters >= 8) return false;
     if (gameOverOverlay(text) || copyrightNotice(text) || versionLabel(text) ||
-        tipCounter(text)) {
+        titleUpdateNotice(text) || tipCounter(text)) {
         return false;
     }
     bool allDigits = true;
@@ -1438,6 +2289,18 @@ bool handleRandomStageOption(const std::vector<Field>& shown, Clock::time_point 
     return true;
 }
 
+// Character select's costume and version panels draw the row's title gold
+// beside the choice it names: "Costume. DEFAULT", "V-Skill. I - MATADOR
+// TURN". Both lines are selected, but the title is context, not the option,
+// so repeating it on every move is noise. Only the value is spoken once the
+// row has one; a lone title, while the panel is still painting, is kept.
+bool characterPanelLabel(const std::wstring& text) {
+    std::wstring t = trim(text);
+    for (wchar_t& c : t) c = static_cast<wchar_t>(towlower(c));
+    return t == L"costume" || t == L"color" || t == L"v-comment" ||
+           t == L"v-skill" || t == L"v-trigger";
+}
+
 // The preview panel beside these grids repeats the same labels on every
 // screen. They are not grid entries and can sit close enough to a row to be
 // mistaken for the bright one.
@@ -1459,6 +2322,21 @@ bool isStatusLabel(const std::wstring& text) {
 // row of dim labels gives the cursor's item without dumping the whole grid.
 bool battleSettingsGrid(const std::vector<Field>& shown, std::wstring& line) {
     line.clear();
+    // The main menu's mode labels and bottom status row ("Top User", "Fight
+    // Request OFF", "Fighter Profile") can line up like a picture grid and
+    // carry a cell mark, which made the icon column read as a Battle Settings
+    // grid and swallowed the whole menu. The main menu is never a grid.
+    if (isMainMenu(shown)) return false;
+    // During login the main menu header and status row paint before its mode
+    // labels, so isMainMenu does not recognise the screen yet. Their labels
+    // also line up like a row of cells; never take them for a picture grid.
+    for (const auto& field : shown) {
+        const std::wstring text = trim(field.text);
+        if (text == L"Fight Request OFF" || text == L"Fighter Profile" ||
+            text.rfind(L"Welcome to Street Fighter V", 0) == 0) {
+            return false;
+        }
+    }
     // The Command List has rows of labels too; its own reader handles it.
     for (const auto& field : shown) {
         if (field.text.find(L"commands assume") != std::wstring::npos) return false;
@@ -1967,6 +2845,66 @@ void poll(std::vector<Field> shown) {
     // new menu text.
     const std::vector<Field> stageShown = shown;
     dropFaded(shown);
+    // The result screen's columns are not a menu. Sum them up once they are
+    // stable and keep their raw labels out of the generic text path; the gold
+    // Results Menu that follows them stays readable. The heading alone is
+    // enough to suppress: it stays on screen while the columns animate and
+    // after the outcome has gone, and its labels were otherwise said late,
+    // long after the movie. The match's own YOU WIN/YOU LOSE call is kept.
+    // The unfiltered copy: a zero-alpha heading must still hold the screen
+    // while the continue prompt's gold selection would otherwise drop it.
+    const bool resultVisible = resultHeadingVisible(stageShown);
+    std::vector<Field> resultFields;
+    uintptr_t resultMovie = 0;
+    if (resultScreenFields(shown, resultFields, resultMovie) || resultVisible) {
+        // The heading and the side name can be read a poll before the outcome
+        // arrives, and would otherwise be queued and spoken later.
+        g_pendingTexts.clear();
+        std::wstring summary;
+        if (!resultFields.empty()) readResultScreen(resultFields, summary);
+        const auto resultNow = Clock::now();
+        if (summary.empty()) {
+            g_pendingResult.clear();
+            if (!resultFields.empty()) {
+                // A result layout whose columns cannot be paired yet is worth
+                // one log line, so the fields it was made of are visible.
+                static std::wstring logged;
+                std::wstring layout;
+                for (const auto& field : resultFields) {
+                    if (layout.size() > 400) break;
+                    if (!layout.empty()) layout += L" | ";
+                    layout += trim(field.text);
+                }
+                if (layout != logged) {
+                    logged = layout;
+                    logLine(L"result: no summary from " + layout);
+                }
+            }
+        } else if (summary != g_pendingResult) {
+            // A fading WIN from the previous match can show for a poll before
+            // the current LOSE paints. Let the outcome settle before saying it.
+            g_pendingResult = summary;
+            g_pendingResultAt = resultNow + std::chrono::milliseconds(800);
+        } else if (summary != g_lastResultKey && resultNow >= g_pendingResultAt) {
+            say({summary}, true);
+            g_lastResultKey = summary;
+        }
+        shown.erase(std::remove_if(shown.begin(), shown.end(),
+                                   [](const Field& field) {
+                                       if (field.gold() || field.chosen ||
+                                           field.listSelected) {
+                                           return false;
+                                       }
+                                       // Only the result's own labels. Scores,
+                                       // next-opponent cards and the Results Menu
+                                       // keep reading as before.
+                                       return resultLabel(field.text);
+                                   }),
+                    shown.end());
+    } else {
+        g_lastResultKey.clear();
+        g_pendingResult.clear();
+    }
     g_shownCount = shown.size();
     if (shown.empty()) {
         g_previousShown.clear();
@@ -1992,6 +2930,18 @@ void poll(std::vector<Field> shown) {
     // selected row. Read the pair as one announcement before the generic
     // "new text" path can say the heading and its TIP label alone.
     if (handleTipsScreen(shown, Clock::now())) return;
+
+    // The policy body is the same long field that was already on the EULA
+    // screen, so the new-text path never sees it appear. Read the screen once
+    // on entry, body before its buttons.
+    if (handlePrivacyPolicy(shown, Clock::now())) return;
+
+    // Login notices sit over the main menu with their own title, list and
+    // Close button. Read them before the menu or generic path can see them.
+    if (handleNoticeScreen(stageShown, Clock::now())) return;
+
+    // Track the main menu visit before any selection path can return early.
+    noteMainMenu(shown, Clock::now());
 
     // Read the Random Stage Settings row before the grid/stage handlers can
     // consume it as a grid or stage-preview transition.
@@ -2057,7 +3007,7 @@ void poll(std::vector<Field> shown) {
     }
     if (anyChosen) {
         g_lastChosenAt = Clock::now();
-    } else if (!g_lastQuestion.empty() &&
+    } else if (!privacyPolicyScreen(shown) && !g_lastQuestion.empty() &&
                Clock::now() - g_lastChosenAt > std::chrono::milliseconds(1500)) {
         // The prompt is gone. The same question reopened later is news again.
         g_lastQuestion.clear();
@@ -2146,7 +3096,10 @@ void poll(std::vector<Field> shown) {
             field.text.find(L"---") != std::wstring::npos) {
             continue;
         }
-        if (lit) {
+        const bool mainMenuNonChoice =
+            isMainMenu(shown) &&
+            (mainMenuAdvertField(field) || mainMenuDescriptionField(field));
+        if (lit && !mainMenuNonChoice) {
             if (versionLabel(field.text)) continue;
             if (characterStory && g_storyGrid && isStoryTab(field)) continue;
             // Character select's heading and CPU tag are labels on the screen,
@@ -2176,6 +3129,24 @@ void poll(std::vector<Field> shown) {
             !copyrightNotice(field.text) && !versionLabel(field.text) &&
             !gameOverOverlay(field.text) && !tipCounter(field.text)) {
             footer = &field;
+        }
+    }
+    if (g_config.logFields && isMainMenu(shown)) {
+        std::wstring sig = L"main menu state: selected [" + join(selected) + L"] footer [" +
+                          (footer ? footer->text : L"") + L"] lit";
+        for (const auto& field : shown) {
+            if (!(field.gold() || field.listSelected || field.chosen)) continue;
+            sig += L" {" + std::to_wstring(static_cast<int>(field.x)) + L"," +
+                   std::to_wstring(static_cast<int>(field.y));
+            if (field.gold()) sig += L" gold";
+            if (field.listSelected) sig += L" list";
+            if (field.chosen) sig += L" chosen";
+            sig += L" " + trim(field.text).substr(0, 40) + L"}";
+        }
+        static std::wstring lastMenuState;
+        if (sig != lastMenuState) {
+            lastMenuState = sig;
+            logLine(sig);
         }
     }
     // Random Stage Settings can be drawn as a bright row while the generic
@@ -2210,6 +3181,26 @@ void poll(std::vector<Field> shown) {
     }
     bool characterSelectRandomOnly = false;
     if (characterSelect) characterSelectRandomOnly = characterSelectLabels(selected);
+    // "Costume. DEFAULT" and "V-Skill. I - MATADOR TURN" are one row: the
+    // panel's title and the value under the cursor. Moving sideways changes
+    // only the value, so the title is context and is left out. Moving to the
+    // other panel (V-Skill to V-TRIGGER, Costume to Color) changes the option
+    // itself, so that title is read once with its value.
+    bool panelRowSelected = false;
+    for (const Field* label : selectedFields) {
+        if (!label || !characterPanelLabel(label->text)) continue;
+        for (const Field* value : selectedFields) {
+            if (!value || value == label || characterPanelLabel(value->text)) continue;
+            const bool sameHolder = label->chain.size() > 1 && value->chain.size() > 1 &&
+                                    label->chain[1] == value->chain[1];
+            if (sameHolder || std::fabs(label->y - value->y) <= 6.0f) {
+                panelRowSelected = true;
+                break;
+            }
+        }
+        if (panelRowSelected) break;
+    }
+    if (!panelRowSelected) g_lastSpokenPanelTitle.clear();
     std::vector<std::wstring> unavailable;
     const bool listMenu = controllerSetting || pauseMenu;
     const float lastListX = controllerSetting ? g_lastControllerX : g_lastPauseX;
@@ -2260,6 +3251,17 @@ void poll(std::vector<Field> shown) {
     OptionSelection option;
     bool optionValueOnly = false;
     const std::wstring optionTitle = optionScreenTitle(shown);
+    const bool fightRequestScreen = networkFightRequestSettings(shown);
+    // While the Network Match Fight Request Settings panel opens or repaints,
+    // the pause row behind it can be the only gold field, while the footer
+    // already shows the new row's description. Hold that intermediate state
+    // so the title is not said with a description that belongs to another row.
+    if (selected.size() == 1 &&
+        trim(selected[0]) == L"Network Match Fight Request Settings" &&
+        (fightRequestScreen || fightRequestSettingsFooter(footerText))) {
+        g_pendingTexts.clear();
+        return;
+    }
     if (!selected.empty()) {
         option = optionSelection(shown, selectedFields);
     }
@@ -2536,6 +3538,7 @@ void poll(std::vector<Field> shown) {
         }
 
         std::vector<std::wstring> lines;
+        std::wstring panelTitle;
         const bool onlyValue = option.valid && (optionValueOnly || g_pendingOptionValueOnly);
         if (onlyValue) {
             lines.push_back(option.value);
@@ -2557,6 +3560,13 @@ void poll(std::vector<Field> shown) {
                     trim(text) == L"Demonstrations") {
                     continue;
                 }
+                // The pause-menu row that opened the fight request settings
+                // screen stays gold behind it. Do not repeat that screen
+                // title before every setting row.
+                if (fightRequestScreen && selected.size() > 1 &&
+                    trim(text) == L"Network Match Fight Request Settings") {
+                    continue;
+                }
                 // On Sound/Screen Settings the title is already the screen
                 // name; do not repeat it before every row. The panel title can
                 // have a suffix, while the OPTIONS menu row behind it is just
@@ -2567,6 +3577,12 @@ void poll(std::vector<Field> shown) {
                      text.rfind(L"Other Settings", 0) == 0 ||
                      text.rfind(L"Graphics Settings", 0) == 0)) {
                     continue;
+                }
+                if (characterPanelLabel(text)) {
+                    // This panel's title was said on entering it; say it again
+                    // only when the cursor moved to a different panel.
+                    if (text == g_lastSpokenPanelTitle) continue;
+                    panelTitle = text;
                 }
                 if (std::find(lines.begin(), lines.end(), text) == lines.end()) {
                     lines.push_back(text);
@@ -2581,6 +3597,15 @@ void poll(std::vector<Field> shown) {
         }
         const bool repeated = !storyRestored && !g_selectionMoved && recentlySaid(lines);
         if (!repeated) say(lines, true);
+        if (isMainMenu(shown)) {
+            g_mainMenuEntrySpoken = true;
+            g_mainMenuFocus = selectedField ? trim(selectedField->text) : L"";
+            g_mainMenuFocusDesc = footerText;
+            g_mainMenuPendingKey.clear();
+            g_mainMenuLastKey.clear();
+            g_mainMenuAt = Clock::time_point::min();
+        }
+        if (!panelTitle.empty()) g_lastSpokenPanelTitle = panelTitle;
         if (controllerSetting && selectedField) {
             g_lastControllerX = selectedField->x;
             g_lastControllerY = selectedField->y;
@@ -2613,6 +3638,11 @@ void poll(std::vector<Field> shown) {
         return;
     }
 
+    // The main menu with the cursor on the advert banner or icon row has no
+    // gold row; read the banner and its description instead of dropping the
+    // menu text.
+    if (handleMainMenuBanner(shown, now)) return;
+
     // Nothing selected: this is a prompt, a toast or a status line. Collect
     // what appears and speak once the screen has stopped changing, so a menu
     // building itself is not read out one word at a time. A menu's footer is
@@ -2620,9 +3650,24 @@ void poll(std::vector<Field> shown) {
     // and would otherwise be read alone and again with the entry.
     const bool quickMenu = characterSelect || isMainMenu(shown);
     const bool arcadePath = isArcadePathScreen(shown);
+    bool promptBodyPending = false;
     for (const auto& field : shown) {
         if (field.y >= 960.0f && field.x < 400.0f) continue;
-        if (field.text.size() > 400) continue;
+        // The login popup body sits in a fixed panel and can run past 400
+        // characters (for example the Network Battles and Dojos notices).
+        const bool popupBodySlot = field.x >= 300.0f && field.x < 600.0f &&
+                                   field.y >= 600.0f && field.y < 680.0f;
+        if (field.text.size() > (popupBodySlot ? 700u : 400u)) continue;
+        const std::wstring trimmed = trim(field.text);
+        // The main menu's bottom status row ("Fight Request OFF") and the login
+        // notice's heading paint before the mode labels, when isMainMenu does
+        // not match yet. They are not new screen text: the notice handler
+        // reads the heading with the missions once the panel is complete.
+        if (trimmed == L"Top User" || trimmed == L"All User" || trimmed == L"Active User" ||
+            trimmed == L"Fight Request OFF" || trimmed == L"Fight Request ON" ||
+            trimmed == L"Current Missions") {
+            continue;
+        }
         if (!g_config.readBlurbs && arcadePath && isArcadePathBlurb(field)) continue;
         if (controllerSetting &&
             (trim(field.text) == L"Controller Setting" ||
@@ -2653,6 +3698,10 @@ void poll(std::vector<Field> shown) {
         if (std::find(g_pendingTexts.begin(), g_pendingTexts.end(), field.text) ==
             g_pendingTexts.end()) {
             g_pendingTexts.push_back(field.text);
+            if (field.x >= 480.0f && field.x < 600.0f && std::fabs(field.y - 440.0f) <= 5.0f &&
+                field.tint[3] > 0.01f && field.tint[3] < 0.95f) {
+                promptBodyPending = true;
+            }
         }
     }
     if (!appeared.empty()) {
@@ -2668,10 +3717,13 @@ void poll(std::vector<Field> shown) {
                 break;
             }
         }
-        const int settle = (quickMenu && !longLine)
-                               ? g_config.announceDelayMs
-                               : (g_config.announceDelayMs < 500 ? 500
-                                                               : g_config.announceDelayMs);
+        int settle = (quickMenu && !longLine)
+                         ? g_config.announceDelayMs
+                         : (g_config.announceDelayMs < 500 ? 500 : g_config.announceDelayMs);
+        // A prompt's Close button can paint later than 500 ms. Wait longer
+        // before the generic path reads the question alone, so the prompt
+        // path can read the question and the button once.
+        if (promptBodyPending && settle < 1000) settle = 1000;
         if (g_config.logFields && quickMenu) {
             logLine(L"menu settle: " + std::to_wstring(settle) + L" ms for " +
                     join(g_pendingTexts));
@@ -2682,7 +3734,16 @@ void poll(std::vector<Field> shown) {
     std::vector<std::wstring> lines = g_pendingTexts;
     g_pendingTexts.clear();
     if (characterSelect) characterSelectLabels(lines);
-    if (lines.size() > 4) return;
+    if (lines.size() > 4) {
+        // A login popup's paragraph can arrive in the same poll as the main
+        // menu header labels. Keep the long text and drop only the labels.
+        std::vector<std::wstring> bodies;
+        for (const auto& line : lines) {
+            if (line.size() >= 60) bodies.push_back(line);
+        }
+        if (bodies.empty() || bodies.size() > 4) return;
+        lines.swap(bodies);
+    }
     if (!recentlySaid(lines) && !recentlyCovered(lines)) say(lines, true);
     g_lastKey.clear();
 }
