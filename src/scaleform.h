@@ -70,6 +70,10 @@ public:
     // marks the cursor on grids whose labels are all left bright (Battle BGM).
     bool gridChosen(const Field& field);
 
+    // True when a Message Log row carries the cursor. Its row container has
+    // one visible child (the highlight) where an ordinary row has two.
+    bool messageLogRowSelected(const Field& field);
+
     size_t fieldCount() const { return docviews_.size(); }
     int scanMillis() const { return scanMs_; }
     bool sawFields() const { return sawFields_; }

@@ -810,6 +810,22 @@ bool Reader::gridChosen(const Field& field) {
     return (flags & kNodeVisible) != 0 && colour[3] > 0.01f;
 }
 
+bool Reader::messageLogRowSelected(const Field& field) {
+    // Every Message Log row is its own container. An ordinary row shows two
+    // full-row background children; the row under the cursor shows only the
+    // single highlight child. The row text itself is never tinted gold.
+    if (field.chain.empty()) return false;
+    const auto parts = childrenOf(field.chain[0]);
+    int visible = 0;
+    for (uintptr_t part : parts) {
+        float colour[4]{};
+        uint16_t flags = 0;
+        if (!appearance(part, colour, flags)) return false;
+        if ((flags & kNodeVisible) && colour[3] > 0.01f) ++visible;
+    }
+    return visible == 1;
+}
+
 namespace {
 
 // The selection highlight is a full-row child, not a badge or a lock icon.

@@ -58,6 +58,7 @@ std::wstring g_lastResultKey;
 std::wstring g_pendingResult;
 Clock::time_point g_pendingResultAt;
 bool g_selectionMoved = false;
+bool g_survivalCard = false;
 std::wstring g_pendingKey;
 std::wstring g_pendingGridKey;
 Clock::time_point g_pendingGridAt;
@@ -101,6 +102,12 @@ bool g_noticeActive = false;
 std::wstring g_noticeKey;
 std::wstring g_noticeLastKey;
 Clock::time_point g_noticeAt = Clock::time_point::min();
+bool g_messageLogActive = false;
+std::wstring g_messageLogKey;
+std::wstring g_messageLogLastKey;
+std::wstring g_messageLogTab;
+Clock::time_point g_messageLogAt = Clock::time_point::min();
+Clock::time_point g_messageLogSeenAt = Clock::time_point::min();
 std::wstring g_mainMenuFocus;
 std::wstring g_mainMenuFocusDesc;
 std::wstring g_mainMenuPendingKey;
@@ -254,6 +261,7 @@ bool readingOrder(const Field& a, const Field& b) {
 }
 
 bool isCharacterSelect(const std::vector<Field>& shown);
+bool survivalChoiceScreen(const std::vector<Field>& shown);
 
 // The shared character/stage movie also shows a version-select panel with the
 // same roster. Its hidden *STAGE SELECT tab must not make the stage panel
@@ -388,10 +396,15 @@ void dropFaded(std::vector<Field>& shown) {
     // On the privacy policy screen the long body is the content even at zero
     // alpha, while short faded labels still belong to the screen it came from.
     const bool privacy = privacyPolicyScreen(shown);
+    // Survival keeps its chosen difficulty opaque gold while a fighter card's
+    // name and records can be painted with zero alpha. That card is the
+    // selection, so keep its gold text instead of dropping it as a remnant.
+    const bool survival = survivalChoiceScreen(shown);
     shown.erase(std::remove_if(shown.begin(), shown.end(),
-                              [privacy](const Field& field) {
+                              [privacy, survival](const Field& field) {
                                   if (field.tint[3] > 0.01f) return false;
                                   if (privacy) return field.text.size() < 80;
+                                  if (survival && field.gold() && field.x >= 600.0f) return false;
                                   return true;
                               }),
                 shown.end());
@@ -495,6 +508,58 @@ bool isOpponentSelect(const std::vector<Field>& shown) {
         }
     }
     return false;
+}
+
+bool survivalDifficultyLabel(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return t == L"EASY" || t == L"NORMAL" || t == L"HARD" || t == L"EXTREME";
+}
+
+// Survival chooses the course difficulty and the fighter on one screen, and
+// its character select repeats the difficulty in the same gold as the chosen
+// entry. Both draw a difficulty label beside the score and stages records (and
+// Costume on the fighter screen), so reading order put "EASY" before the
+// fighter's name and sometimes left the difficulty alone while the roster
+// repainted.
+bool survivalChoiceScreen(const std::vector<Field>& shown) {
+    bool difficulty = false;
+    bool records = false;
+    bool costume = false;
+    for (const auto& field : shown) {
+        const std::wstring t = trim(field.text);
+        if (survivalDifficultyLabel(t)) difficulty = true;
+        if (t.find(L"STAGES CLEARED") != std::wstring::npos) records = true;
+        if (t == L"Costume") costume = true;
+    }
+    return difficulty && (records || costume || isCharacterSelect(shown));
+}
+
+bool survivalFighterLine(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return !FightReader::knownName(t).empty() || t == L"Random select";
+}
+
+
+// Put the selected fighter ahead of the chosen difficulty. A difficulty on its
+// own is the cursor on the difficulty list, so it stays as the line.
+void orderSurvivalChoice(std::vector<std::wstring>& lines) {
+    std::vector<std::wstring> fighters;
+    std::vector<std::wstring> rest;
+    std::wstring level;
+    for (const auto& text : lines) {
+        if (survivalFighterLine(text)) {
+            fighters.push_back(text);
+        } else if (survivalDifficultyLabel(text) && level.empty()) {
+            level = text;
+        } else {
+            rest.push_back(text);
+        }
+    }
+    if (fighters.empty() && level.empty()) return;
+    lines.clear();
+    for (const auto& text : fighters) lines.push_back(text);
+    if (!level.empty()) lines.push_back(level);
+    for (const auto& text : rest) lines.push_back(text);
 }
 
 // Player one's fighter name is drawn on the left of the character-select
@@ -1281,6 +1346,183 @@ bool handleTipsScreen(const std::vector<Field>& shown, Clock::time_point now) {
     return true;
 }
 
+// The Message Log list draws each notice's date and title in one field in
+// the left column. The open notice's header sits at x~425 in the text-only
+// detail panel; list rows are always in the list column.
+bool messageLogRowField(const Field& field) {
+    if (field.x < 250.0f || field.x > 400.0f) return false;
+    if (field.y < 200.0f || field.y > 800.0f) return false;
+    const std::wstring t = trim(field.text);
+    return t.size() > 3 && t.front() == L'[' && t.find(L'\n') != std::wstring::npos;
+}
+
+bool messageLogBodyField(const Field& field) {
+    if (field.x < 250.0f || field.x > 1700.0f) return false;
+    if (field.y < 200.0f || field.y > 930.0f) return false;
+    return trim(field.text).size() >= 8;
+}
+
+// The Message Log list marks the cursor by swapping the row's two normal
+// background pieces for one highlight piece, so no field is gold or carries
+// the usual list highlight. Read the selected notice, and read every detail
+// panel in full, including bodies longer than the generic path takes.
+bool handleMessageLog(const std::vector<Field>& shown, Clock::time_point now) {
+    const Field* tab = nullptr;
+    for (const auto& field : shown) {
+        if (field.x < 600.0f || field.x > 800.0f) continue;
+        if (field.y < 160.0f || field.y > 190.0f) continue;
+        const std::wstring t = trim(field.text);
+        if (t.empty() || t.size() > 40) continue;
+        tab = &field;
+        break;
+    }
+    std::vector<const Field*> rows;
+    const Field* empty = nullptr;
+    const Field* header = nullptr;
+    std::vector<const Field*> bodies;
+    // Some notices open a boxed dialog over the list instead of replacing it.
+    // The box has its text at (520, 440) with the buttons along the bottom,
+    // and its heading is hidden or drawn elsewhere, so the list row under the
+    // cursor names it.
+    std::vector<const Field*> dialogBodies;
+    std::vector<const Field*> dialogButtons;
+    std::vector<const Field*> dialogTitles;
+    for (const auto& field : shown) {
+        const std::wstring t = trim(field.text);
+        if (t.empty()) continue;
+        if (t == L"No entries found." && field.x < 500.0f &&
+            field.y >= 200.0f && field.y <= 400.0f) {
+            empty = &field;
+            continue;
+        }
+        if (messageLogRowField(field)) {
+            rows.push_back(&field);
+            continue;
+        }
+        const bool bracketHeader = field.x >= 400.0f && field.x <= 520.0f &&
+                                   field.y >= 180.0f && field.y <= 260.0f &&
+                                   t.front() == L'[' &&
+                                   t.find(L'\n') != std::wstring::npos;
+        const bool titleBar = field.x >= 550.0f && field.x <= 1400.0f &&
+                              field.y >= 90.0f && field.y <= 145.0f;
+        if (bracketHeader || titleBar) {
+            if (!header || bracketHeader) header = &field;
+            continue;
+        }
+        if (field.x >= 480.0f && field.x <= 620.0f && field.y >= 400.0f &&
+            field.y <= 500.0f && t.size() >= 8) {
+            dialogBodies.push_back(&field);
+        }
+        const bool dialogButton = (t == L"Close" || t.rfind(L"View ", 0) == 0) &&
+                                  field.x >= 400.0f && field.y >= 600.0f;
+        if (dialogButton) {
+            dialogButtons.push_back(&field);
+            continue;
+        }
+        if (field.x >= 1400.0f && field.y >= 400.0f && field.y <= 500.0f &&
+            t.size() < 60) {
+            dialogTitles.push_back(&field);
+            continue;
+        }
+        if (messageLogBodyField(field)) bodies.push_back(&field);
+    }
+    const bool dialog = header == nullptr && !dialogBodies.empty();
+    const bool detail = header != nullptr || dialog || !bodies.empty();
+    if (!tab || (rows.empty() && !empty && !detail)) {
+        if (g_messageLogActive &&
+            now - g_messageLogSeenAt <= std::chrono::milliseconds(1500)) {
+            g_pendingTexts.clear();
+            return true;
+        }
+        g_messageLogActive = false;
+        g_messageLogKey.clear();
+        g_messageLogLastKey.clear();
+        g_messageLogTab.clear();
+        g_messageLogAt = Clock::time_point::min();
+        g_messageLogSeenAt = Clock::time_point::min();
+        return false;
+    }
+    g_messageLogActive = true;
+    g_messageLogSeenAt = now;
+    g_pendingTexts.clear();
+    const std::wstring tabText = spoken(tab->text);
+
+    const Field* selected = nullptr;
+    for (const Field* row : rows) {
+        if (g_reader.messageLogRowSelected(*row)) {
+            selected = row;
+            break;
+        }
+    }
+
+    if (detail) {
+        if (!header && !dialog) return true;
+        std::wstring body;
+        for (const Field* field : (dialog ? dialogBodies : bodies)) {
+            const std::wstring text = spoken(field->text);
+            if (text.empty()) continue;
+            if (!body.empty()) body += L" ";
+            body += text;
+        }
+        std::wstring title;
+        if (header) {
+            title = spoken(header->text);
+        } else if (selected) {
+            title = spoken(selected->text);
+        } else if (!dialogTitles.empty()) {
+            title = spoken(dialogTitles.front()->text);
+        }
+        std::wstring buttonsLine;
+        if (dialog) {
+            std::vector<std::wstring> buttons;
+            for (const Field* button : dialogButtons) {
+                const std::wstring text = spoken(button->text);
+                if (!text.empty()) buttons.push_back(text);
+            }
+            buttonsLine = join(buttons);
+        }
+        std::wstring key = L"msgdetail\x1f" + title;
+        if (!body.empty()) key += L"\x1f" + body;
+        if (!buttonsLine.empty()) key += L"\x1f" + buttonsLine;
+        if (key != g_messageLogKey) {
+            g_messageLogKey = key;
+            g_messageLogAt = now + std::chrono::milliseconds(
+                                     body.empty()
+                                         ? 1500
+                                         : std::max(300, g_config.announceDelayMs));
+            return true;
+        }
+        if (now < g_messageLogAt || key == g_messageLogLastKey) return true;
+        std::vector<std::wstring> lines;
+        if (!title.empty()) lines.push_back(title);
+        if (!body.empty()) lines.push_back(body);
+        if (!buttonsLine.empty()) lines.push_back(buttonsLine);
+        say(lines, true);
+        g_messageLogLastKey = key;
+        g_pendingTexts.clear();
+        return true;
+    }
+
+    if (!selected && !empty) return true;
+    const std::wstring key = selected
+                                 ? L"msglist\x1f" + tabText + L"\x1f" + selected->text
+                                 : L"msgempty\x1f" + tabText;
+    if (key != g_messageLogKey) {
+        g_messageLogKey = key;
+        g_messageLogAt = now + std::chrono::milliseconds(g_config.announceDelayMs);
+        return true;
+    }
+    if (now < g_messageLogAt || key == g_messageLogLastKey) return true;
+    std::vector<std::wstring> lines;
+    if (tabText != g_messageLogTab) lines.push_back(tabText);
+    lines.push_back(selected ? selected->text : L"No entries found.");
+    say(lines, true);
+    g_messageLogLastKey = key;
+    g_messageLogTab = tabText;
+    g_pendingTexts.clear();
+    return true;
+}
+
 // A policy body is one long block. Automatic narration says only its first
 // screenful: one or two sentences up to about 420 characters, ending on a
 // sentence boundary. Read All has the full text.
@@ -1601,6 +1843,7 @@ bool handleMainMenuBanner(const std::vector<Field>& shown, Clock::time_point now
             g_mainMenuAt = now + std::chrono::milliseconds(settleMs);
             g_lastFooter.clear();
             g_lastSpokenSelection.clear();
+            g_survivalCard = false;
             return true;
         }
         if (now < g_mainMenuAt) return true;
@@ -1617,6 +1860,7 @@ bool handleMainMenuBanner(const std::vector<Field>& shown, Clock::time_point now
         g_mainMenuEntrySpoken = true;
         g_lastFooter = descText;
         g_lastSpokenSelection = bannerText;
+        g_survivalCard = false;
         g_pendingTexts.clear();
         return true;
     }
@@ -1644,6 +1888,7 @@ bool handleMainMenuBanner(const std::vector<Field>& shown, Clock::time_point now
         g_mainMenuLastKey.clear();
         g_lastFooter.clear();
         g_lastSpokenSelection.clear();
+        g_survivalCard = false;
         return true;
     }
     // Reached from a mode or a named icon: the advert banner with no name is
@@ -1655,6 +1900,7 @@ bool handleMainMenuBanner(const std::vector<Field>& shown, Clock::time_point now
         g_mainMenuAt = now + std::chrono::milliseconds(settleMs);
         g_lastFooter.clear();
         g_lastSpokenSelection.clear();
+        g_survivalCard = false;
         return true;
     }
     if (now < g_mainMenuAt) return true;
@@ -1664,6 +1910,7 @@ bool handleMainMenuBanner(const std::vector<Field>& shown, Clock::time_point now
     g_mainMenuLastKey = key;
     g_lastFooter.clear();
     g_lastSpokenSelection = L"Information";
+    g_survivalCard = false;
     g_pendingTexts.clear();
     return true;
 }
@@ -1766,6 +2013,148 @@ bool resultHeadingVisible(const std::vector<Field>& shown) {
         if (resultHeading(field.text)) return true;
     }
     return false;
+}
+
+// Survival's result screen has no WIN or LOSE column. Down the left it puts
+// SURVIVAL with the course difficulty under it, STAGES CLEARED, CLEAR TIME
+// when the run was finished, and SCORE with NEW for a record. The generic
+// result path clears its text every poll while it waits for an outcome that
+// never comes, so this screen needs its own summary.
+bool survivalResultScreen(const std::vector<Field>& shown) {
+    bool heading = false;
+    bool survival = false;
+    bool stages = false;
+    for (const auto& field : shown) {
+        const std::wstring text = trim(field.text);
+        if (resultHeading(text)) heading = true;
+        if (text == L"SURVIVAL") survival = true;
+        if (text == L"STAGES CLEARED") stages = true;
+    }
+    return heading && survival && stages;
+}
+
+// The values under a label in the result screen's left column.
+std::vector<const Field*> survivalValuesUnder(const std::vector<Field>& shown,
+                                              const std::wstring& label) {
+    const Field* anchor = nullptr;
+    for (const auto& field : shown) {
+        if (field.x >= 700.0f || trim(field.text) != label) continue;
+        anchor = &field;
+        break;
+    }
+    std::vector<const Field*> values;
+    if (!anchor) return values;
+    for (const auto& field : shown) {
+        if (field.x >= 700.0f) continue;
+        const float below = field.y - anchor->y;
+        if (below <= 0.0f || below > 60.0f) continue;
+        if (trim(field.text).empty()) continue;
+        values.push_back(&field);
+    }
+    std::sort(values.begin(), values.end(), [](const Field* a, const Field* b) {
+        if (a->y != b->y) return a->y < b->y;
+        return a->x < b->x;
+    });
+    return values;
+}
+
+// "0:01'03''650" as "1 minute 3.650 seconds". False for the dashes shown when
+// a run was not finished.
+bool survivalTimeWords(const std::wstring& text, std::wstring& words) {
+    const std::wstring t = trim(text);
+    const size_t colon = t.find(L':');
+    if (colon == 0 || colon == std::wstring::npos) return false;
+    const size_t quote = t.find(L'\'', colon + 1);
+    const size_t doubleQuote =
+        quote == std::wstring::npos ? std::wstring::npos : t.find(L"''", quote + 1);
+    if (quote == std::wstring::npos || doubleQuote == std::wstring::npos) return false;
+    const std::wstring hoursText = t.substr(0, colon);
+    const std::wstring minutesText = t.substr(colon + 1, quote - colon - 1);
+    const std::wstring secondsText = t.substr(quote + 1, doubleQuote - quote - 1);
+    const std::wstring fraction = t.substr(doubleQuote + 2);
+    if (hoursText.size() > 3 || minutesText.size() != 2 || secondsText.size() != 2 ||
+        fraction.empty()) {
+        return false;
+    }
+    for (wchar_t c : hoursText) {
+        if (!iswdigit(c)) return false;
+    }
+    for (wchar_t c : minutesText) {
+        if (!iswdigit(c)) return false;
+    }
+    for (wchar_t c : secondsText) {
+        if (!iswdigit(c)) return false;
+    }
+    for (wchar_t c : fraction) {
+        if (!iswdigit(c)) return false;
+    }
+    auto number = [](const std::wstring& s) {
+        int value = 0;
+        for (wchar_t c : s) value = value * 10 + (c - L'0');
+        return value;
+    };
+    const int hours = number(hoursText);
+    const int minutes = number(minutesText);
+    const int seconds = number(secondsText);
+    words.clear();
+    if (hours > 0) {
+        words = std::to_wstring(hours) + (hours == 1 ? L" hour" : L" hours");
+    }
+    if (minutes > 0) {
+        if (!words.empty()) words += L" ";
+        words += std::to_wstring(minutes) + (minutes == 1 ? L" minute" : L" minutes");
+    }
+    if (!words.empty()) words += L" ";
+    words += std::to_wstring(seconds) + L"." + fraction + L" seconds";
+    return true;
+}
+
+void readSurvivalResult(const std::vector<Field>& shown, std::wstring& line) {
+    line.clear();
+    if (!survivalResultScreen(shown)) return;
+    const auto stages = survivalValuesUnder(shown, L"STAGES CLEARED");
+    const auto score = survivalValuesUnder(shown, L"SCORE");
+    if (stages.empty() || score.empty()) return;
+
+    std::vector<std::wstring> parts;
+    std::wstring first = L"Survival result";
+    const auto difficulty = survivalValuesUnder(shown, L"SURVIVAL");
+    if (!difficulty.empty()) first += L", " + spoken(difficulty.front()->text);
+    parts.push_back(first);
+    parts.push_back(L"Stages cleared " + spoken(stages.front()->text));
+
+    std::wstring time;
+    for (const Field* value : survivalValuesUnder(shown, L"CLEAR TIME")) {
+        if (survivalTimeWords(value->text, time)) break;
+        time.clear();
+    }
+    if (!time.empty()) parts.push_back(L"Clear time " + time);
+
+    bool record = false;
+    for (const auto& field : shown) {
+        if (field.x >= 700.0f) continue;
+        if (trim(field.text) == L"NEW") {
+            record = true;
+            break;
+        }
+    }
+    std::wstring scoreText;
+    for (const Field* value : score) {
+        const std::wstring text = spoken(value->text);
+        if (text.empty() || text == L"NEW") continue;
+        scoreText = text;
+        break;
+    }
+    if (!scoreText.empty()) {
+        parts.push_back(L"Score " + scoreText + (record ? L", a new record" : L""));
+    }
+    for (const auto& field : shown) {
+        if (trim(field.text).rfind(L"Press any button", 0) == 0) {
+            parts.push_back(L"Press any button");
+            break;
+        }
+    }
+    line = join(parts) + L".";
 }
 
 bool resultNumber(const std::wstring& text) {
@@ -2862,6 +3251,7 @@ void poll(std::vector<Field> shown) {
         g_pendingTexts.clear();
         std::wstring summary;
         if (!resultFields.empty()) readResultScreen(resultFields, summary);
+        if (summary.empty() && resultFields.empty()) readSurvivalResult(shown, summary);
         const auto resultNow = Clock::now();
         if (summary.empty()) {
             g_pendingResult.clear();
@@ -2930,6 +3320,11 @@ void poll(std::vector<Field> shown) {
     // selected row. Read the pair as one announcement before the generic
     // "new text" path can say the heading and its TIP label alone.
     if (handleTipsScreen(shown, Clock::now())) return;
+
+    // The Message Log's cursor is a highlight piece on the row, not a gold
+    // text tint, and its detail bodies can be longer than the generic path
+    // accepts. Read them before the privacy policy or generic paths.
+    if (handleMessageLog(shown, Clock::now())) return;
 
     // The policy body is the same long field that was already on the EULA
     // screen, so the new-text path never sees it appear. Read the screen once
@@ -3181,6 +3576,28 @@ void poll(std::vector<Field> shown) {
     }
     bool characterSelectRandomOnly = false;
     if (characterSelect) characterSelectRandomOnly = characterSelectLabels(selected);
+    const bool survivalChoice = survivalChoiceScreen(shown);
+    // The gold difficulty label can briefly be the only selection while the
+    // roster repaints. Recognise it even when the records that usually mark
+    // the Survival screen have dropped out of the field list.
+    bool difficultySelected = false;
+    for (const auto& text : selected) {
+        if (survivalDifficultyLabel(text)) {
+            difficultySelected = true;
+            break;
+        }
+    }
+    if (survivalChoice || difficultySelected) orderSurvivalChoice(selected);
+    bool survivalDifficultyOnly = false;
+    if (difficultySelected) {
+        survivalDifficultyOnly = true;
+        for (const auto& text : selected) {
+            if (!survivalDifficultyLabel(text)) {
+                survivalDifficultyOnly = false;
+                break;
+            }
+        }
+    }
     // "Costume. DEFAULT" and "V-Skill. I - MATADOR TURN" are one row: the
     // panel's title and the value under the cursor. Moving sideways changes
     // only the value, so the title is context and is left out. Moving to the
@@ -3497,6 +3914,13 @@ void poll(std::vector<Field> shown) {
                    option.value;
         }
 
+        // A lone difficulty right after a fighter card was spoken is the
+        // roster repainting between cards, so hold it so a card change stays
+        // quiet. A difficulty move changes the footer description and has no
+        // fighter in the last selection, so it reads at once.
+        const bool survivalCardRepaint =
+            survivalDifficultyOnly && g_survivalCard &&
+            (footerText.empty() || footerText == g_lastFooter);
         if (storyRestored) {
             // The grid only exposes the synthesized card for one poll. Do not
             // wait for the normal second poll before speaking it.
@@ -3523,8 +3947,18 @@ void poll(std::vector<Field> shown) {
                 const int settle =
                     (characterSelect && characterSelectRandomOnly)
                         ? std::max(900, g_config.announceDelayMs)
-                        : g_config.announceDelayMs;
+                        : (survivalCardRepaint
+                               ? std::max(1200, g_config.announceDelayMs)
+                               : g_config.announceDelayMs);
                 g_pendingAt = now + std::chrono::milliseconds(settle);
+                return;
+            }
+            // While the card grid loads a new page its fields keep arriving.
+            // Keep holding a lone difficulty until the page stops changing.
+            // Never shorten the hold that is already pending.
+            if (survivalCardRepaint && !appeared.empty()) {
+                const auto extend = now + std::chrono::milliseconds(500);
+                if (extend > g_pendingAt) g_pendingAt = extend;
                 return;
             }
             // A prompt draws its question a moment after its first button.
@@ -3618,6 +4052,15 @@ void poll(std::vector<Field> shown) {
         g_pendingTexts.clear();
         g_lastKey = key;
         g_lastSpokenSelection = join(selected);
+        g_survivalCard = false;
+        if (survivalChoice) {
+            for (const auto& text : selected) {
+                if (survivalFighterLine(text)) {
+                    g_survivalCard = true;
+                    break;
+                }
+            }
+        }
         g_selectionMoved = false;
         g_pendingOptionValueOnly = false;
         g_lastFooter = footerText;
@@ -3653,6 +4096,10 @@ void poll(std::vector<Field> shown) {
     bool promptBodyPending = false;
     for (const auto& field : shown) {
         if (field.y >= 960.0f && field.x < 400.0f) continue;
+        // A Survival difficulty label is always part of the selection and is
+        // read there. While the roster repaints with no gold row it is not new
+        // screen text to read.
+        if (survivalDifficultyLabel(field.text)) continue;
         // The login popup body sits in a fixed panel and can run past 400
         // characters (for example the Network Battles and Dojos notices).
         const bool popupBodySlot = field.x >= 300.0f && field.x < 600.0f &&
@@ -3734,6 +4181,7 @@ void poll(std::vector<Field> shown) {
     std::vector<std::wstring> lines = g_pendingTexts;
     g_pendingTexts.clear();
     if (characterSelect) characterSelectLabels(lines);
+    if (survivalChoice) orderSurvivalChoice(lines);
     if (lines.size() > 4) {
         // A login popup's paragraph can arrive in the same poll as the main
         // menu header labels. Keep the long text and drop only the labels.
