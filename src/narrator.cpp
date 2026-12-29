@@ -7,6 +7,7 @@
 #include <cwctype>
 #include <deque>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -21,6 +22,7 @@
 #include "radar.h"
 #include "scaleform.h"
 #include "speech.h"
+#include "update.h"
 
 #include <memory>
 
@@ -122,6 +124,23 @@ std::wstring g_lastPanelContext;
 Clock::time_point g_lastChosenAt = Clock::now();
 size_t g_shownCount = 0;
 bool g_wasFocused = false;
+bool g_updateOfferSpoken = false;
+bool g_loungeActive = false;
+Clock::time_point g_loungeSeenAt = Clock::time_point::min();
+bool g_loungeEntrySpoken = false;
+std::wstring g_loungePendingKey;
+Clock::time_point g_loungePendingAt = Clock::time_point::min();
+std::wstring g_loungeStateKey;
+struct LoungeCard;
+std::vector<LoungeCard> g_loungeCards;
+int g_loungePrivateSlots = 0;
+std::wstring g_loungePendingFocus;
+Clock::time_point g_loungeFocusAt = Clock::time_point::min();
+std::wstring g_loungeLastFocus;
+Clock::time_point g_loungeSpokenAt = Clock::time_point::min();
+bool g_cfnTabActive = false;
+Clock::time_point g_cfnSeenAt = Clock::time_point::min();
+std::wstring g_cfnTabCurrent;
 
 std::wstring trim(const std::wstring& text) {
     const size_t first = text.find_first_not_of(L" \t\r\n\u00A0");
@@ -1746,6 +1765,654 @@ bool handleNoticeScreen(const std::vector<Field>& stageShown, Clock::time_point 
     return true;
 }
 
+// --- Battle Lounge waiting room -----------------------------------------
+//
+// The screen after a lounge opens has no gold text. Its player cards and
+// private-slot boxes carry a highlight frame instead, the rules sit in a
+// footer line of bracketed codes, and the cursor moves between the cards.
+// The generic new-text path read this screen late and in pieces, or dropped
+// it when more than four lines painted at once. Read the room as one summary
+// on entry, then each card under the cursor, and announce players who join,
+// leave, ready up or gain wins. The Sub Menu and prompts over the room keep
+// the normal selection paths.
+
+struct LoungeCard {
+    uintptr_t container = 0;
+    std::wstring name;
+    std::wstring level;
+    int wins = -1;
+    std::wstring status;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct LoungeRoom {
+    uintptr_t listParent = 0;
+    std::vector<LoungeCard> cards;
+    int privateSlots = 0;
+    std::wstring rulesRaw;
+};
+
+bool loungeRulesField(const Field& field) {
+    if (field.x > 400.0f || field.y < 950.0f || field.y > 1060.0f) return false;
+    const std::wstring t = trim(field.text);
+    return t.rfind(L"Rule Settings [", 0) == 0 &&
+           t.find(L"Hardware Settings [") != std::wstring::npos;
+}
+
+bool loungeWinsField(const std::wstring& text, int& wins) {
+    const std::wstring t = trim(text);
+    if (t.size() < 6) return false;
+    if (t.compare(t.size() - 5, 5, L" WINS") != 0) return false;
+    const std::wstring digits = trim(t.substr(0, t.size() - 5));
+    if (digits.empty() || digits.size() > 6) return false;
+    int value = 0;
+    for (wchar_t c : digits) {
+        if (!iswdigit(c)) return false;
+        value = value * 10 + static_cast<int>(c - L'0');
+    }
+    wins = value;
+    return true;
+}
+
+bool loungeLevelField(const std::wstring& text, std::wstring& level) {
+    const std::wstring t = trim(text);
+    if (t.size() < 4 || t.compare(0, 3, L"Lv.") != 0) return false;
+    const std::wstring digits = t.substr(3);
+    for (wchar_t c : digits) {
+        if (!iswdigit(c)) return false;
+    }
+    level = digits;
+    return true;
+}
+
+bool loungeStatusField(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return t == L"STANDBY" || t == L"READY" || t == L"MENU";
+}
+
+// The Sub Menu over a card draws its items in a narrow column beside it.
+bool loungeSubMenuItem(const Field& field) {
+    if (field.x < 450.0f || field.x > 720.0f) return false;
+    if (field.y < 180.0f || field.y > 560.0f) return false;
+    if (field.gold()) return true;
+    const std::wstring t = trim(field.text);
+    if (t.empty() || t.size() > 40) return false;
+    return t == L"Invite" || t == L"Go to Back of Queue" ||
+           t == L"Change Battle Lounge settings" || t == L"Reset Win Count" ||
+           t == L"Battle Settings" || t == L"Dismantle Battle Lounge" ||
+           t == L"View Fighter Profiles";
+}
+
+// The card's win and level labels stay at the right of the card while the
+// room is up, including while a Sub Menu or prompt sits over it.
+bool loungeCardFieldsPresent(const std::vector<Field>& shown) {
+    bool wins = false;
+    bool level = false;
+    for (const auto& field : shown) {
+        if (field.x < 600.0f || field.x >= 950.0f) continue;
+        if (field.y < 40.0f || field.y >= 470.0f) continue;
+        int w = 0;
+        std::wstring lv;
+        if (loungeWinsField(field.text, w)) wins = true;
+        if (loungeLevelField(field.text, lv)) level = true;
+    }
+    return wins && level;
+}
+
+// Fill the room from the screen. The rules footer is the room's marker. The
+// cards and private-slot boxes are sibling containers of one list; their
+// fields share the list as a common ancestor three levels up.
+bool loungeRoomFrom(const std::vector<Field>& shown, LoungeRoom& room) {
+    const Field* rules = nullptr;
+    for (const auto& field : shown) {
+        if (loungeRulesField(field)) {
+            rules = &field;
+            break;
+        }
+    }
+    if (!rules) return false;
+    room.rulesRaw = trim(rules->text);
+
+    uintptr_t listParent = 0;
+    for (const auto& field : shown) {
+        int w = 0;
+        std::wstring lv;
+        if (!loungeWinsField(field.text, w) && !loungeLevelField(field.text, lv)) continue;
+        if (field.chain.size() > 3) {
+            listParent = field.chain[3];
+            break;
+        }
+    }
+    if (!listParent) {
+        for (const auto& field : shown) {
+            if (trim(field.text) != L"Private Slots") continue;
+            if (field.chain.size() > 3) {
+                listParent = field.chain[3];
+                break;
+            }
+        }
+    }
+    room.listParent = listParent;
+    if (!listParent) return true;
+
+    std::map<uintptr_t, std::vector<const Field*>> groups;
+    for (const auto& field : shown) {
+        if (field.chain.size() > 3 && field.chain[3] == listParent) {
+            groups[field.chain[2]].push_back(&field);
+        }
+    }
+    for (const auto& [container, fields] : groups) {
+        LoungeCard card;
+        card.container = container;
+        bool hasName = false;
+        bool privateSlot = false;
+        for (const Field* field : fields) {
+            int w = 0;
+            std::wstring lv;
+            if (loungeWinsField(field->text, w)) {
+                card.wins = w;
+                continue;
+            }
+            if (loungeLevelField(field->text, lv)) {
+                card.level = lv;
+                continue;
+            }
+            const std::wstring t = trim(field->text);
+            if (t == L"Private Slots") {
+                privateSlot = true;
+                continue;
+            }
+            if (loungeStatusField(t)) {
+                if (card.status.empty()) card.status = t;
+                continue;
+            }
+            if (!hasName && field->x >= 250.0f && field->x < 700.0f) {
+                card.name = t;
+                card.x = field->x;
+                card.y = field->y;
+                hasName = true;
+            }
+        }
+        if (privateSlot && !hasName) {
+            ++room.privateSlots;
+        } else if (hasName && (card.wins >= 0 || !card.level.empty() || !card.status.empty())) {
+            room.cards.push_back(card);
+        }
+    }
+    std::sort(room.cards.begin(), room.cards.end(), [](const LoungeCard& a, const LoungeCard& b) {
+        if (a.y != b.y) return a.y < b.y;
+        return a.x < b.x;
+    });
+    return true;
+}
+
+std::wstring loungeBracket(const std::wstring& raw, const wchar_t* label) {
+    const std::wstring key = std::wstring(label) + L" [";
+    const size_t at = raw.find(key);
+    if (at == std::wstring::npos) return {};
+    const size_t start = at + key.size();
+    const size_t end = raw.find(L']', start);
+    if (end == std::wstring::npos) return {};
+    return trim(raw.substr(start, end - start));
+}
+
+std::wstring loungeLower(std::wstring text) {
+    for (wchar_t& c : text) c = static_cast<wchar_t>(towlower(c));
+    return text;
+}
+
+bool loungeDashes(const std::wstring& text) {
+    for (wchar_t c : text) {
+        if (c != L'-' && c != L' ' && c != L'\u2014') return false;
+    }
+    return true;
+}
+
+std::wstring loungeWinsWords(int wins) {
+    return std::to_wstring(wins) + (wins == 1 ? L" win" : L" wins");
+}
+
+std::wstring loungeStatusWords(const std::wstring& status) {
+    if (status == L"STANDBY") return L"Standby";
+    if (status == L"READY") return L"Ready";
+    if (status == L"MENU") return L"In menu";
+    if (status.empty()) return {};
+    std::wstring out = loungeLower(status);
+    out[0] = static_cast<wchar_t>(towupper(out[0]));
+    return out;
+}
+
+std::wstring loungeRulesLine(const std::wstring& raw) {
+    std::wstring out;
+    auto add = [&out](const std::wstring& part) {
+        if (part.empty()) return;
+        if (!out.empty()) out += L' ';
+        out += part;
+    };
+    const std::wstring rule = loungeBracket(raw, L"Rule Settings");
+    if (!rule.empty()) {
+        std::wstring body;
+        size_t start = 0;
+        while (start <= rule.size()) {
+            const size_t slash = rule.find(L'/', start);
+            const std::wstring part = trim(rule.substr(
+                start, slash == std::wstring::npos ? std::wstring::npos : slash - start));
+            std::wstring words;
+            if (part.size() >= 2 && (part[0] == L'R' || part[0] == L'r')) {
+                bool digits = true;
+                for (size_t i = 1; i < part.size(); ++i) {
+                    if (!iswdigit(part[i])) digits = false;
+                }
+                if (digits) {
+                    const std::wstring n = part.substr(1);
+                    words = n + (n == L"1" ? L" round" : L" rounds");
+                }
+            }
+            if (words.empty()) {
+                const std::wstring low = loungeLower(part);
+                const size_t sec = low.find(L"sec");
+                if (sec != std::wstring::npos && sec > 0 && trim(low.substr(sec)) == L"sec") {
+                    const std::wstring n = trim(low.substr(0, sec));
+                    bool digits = !n.empty();
+                    for (wchar_t c : n) {
+                        if (!iswdigit(c)) digits = false;
+                    }
+                    if (digits) words = n + (n == L"1" ? L" second" : L" seconds");
+                }
+            }
+            if (words.empty()) {
+                const std::wstring low = loungeLower(part);
+                if (low.rfind(L"first to ", 0) == 0) words = low;
+            }
+            if (words.empty()) words = part;
+            if (!body.empty()) body += L", ";
+            body += words;
+            if (slash == std::wstring::npos) break;
+            start = slash + 1;
+        }
+        if (!body.empty()) add(L"Rule settings: " + body + L".");
+    }
+    const std::wstring hardware = loungeBracket(raw, L"Hardware Settings");
+    if (!hardware.empty()) add(L"Hardware settings: " + loungeLower(hardware) + L".");
+    const std::wstring characters = loungeBracket(raw, L"Character Select");
+    if (!characters.empty()) add(L"Character select: " + loungeLower(characters) + L".");
+    const std::wstring password = loungeBracket(raw, L"Password");
+    if (!password.empty()) {
+        if (password == L"None" || loungeDashes(password)) {
+            add(L"No password.");
+        } else {
+            std::wstring spaced;
+            for (wchar_t c : password) {
+                if (iswspace(c)) continue;
+                if (!spaced.empty()) spaced += L' ';
+                spaced += c;
+            }
+            add(L"Password: " + spaced + L".");
+        }
+    }
+    const std::wstring comment = loungeBracket(raw, L"Comment");
+    if (!comment.empty()) {
+        if (comment == L"None" || loungeDashes(comment)) {
+            add(L"No comment.");
+        } else {
+            add(L"Comment: " + comment + L".");
+        }
+    }
+    const std::wstring connection = loungeBracket(raw, L"Connection Restrictions");
+    if (!connection.empty()) {
+        const std::wstring low = loungeLower(connection);
+        if (low == L"none") {
+            add(L"No connection restrictions.");
+        } else {
+            std::wstring value;
+            for (wchar_t c : low) {
+                if (c == L'-') value += L" to ";
+                else value += c;
+            }
+            add(L"Connection restrictions: " + value + L".");
+        }
+    }
+    return out;
+}
+
+std::wstring loungeCardLine(const LoungeCard& card) {
+    std::wstring out = card.name;
+    if (!card.level.empty()) out += L". Level " + card.level;
+    if (card.wins >= 0) out += L". " + loungeWinsWords(card.wins);
+    if (!card.status.empty()) out += L". " + loungeStatusWords(card.status);
+    out += L".";
+    return out;
+}
+
+std::vector<std::wstring> loungeSummary(const LoungeRoom& room) {
+    std::vector<std::wstring> lines;
+    lines.push_back(L"Battle Lounge.");
+    for (const auto& card : room.cards) lines.push_back(loungeCardLine(card));
+    if (room.privateSlots > 0) {
+        lines.push_back(std::to_wstring(room.privateSlots) +
+                        (room.privateSlots == 1 ? L" private slot." : L" private slots."));
+    }
+    const std::wstring rules = loungeRulesLine(room.rulesRaw);
+    if (!rules.empty()) lines.push_back(rules);
+    lines.push_back(L"Sub Menu. Chat.");
+    return lines;
+}
+
+std::wstring loungeRoomKey(const LoungeRoom& room) {
+    std::wstring key = room.rulesRaw;
+    for (const auto& card : room.cards) {
+        key += L"\x1f" + card.name + L"|" + card.level + L"|" +
+               std::to_wstring(card.wins) + L"|" + card.status + L"|" +
+               std::to_wstring(static_cast<int>(card.container));
+    }
+    return key;
+}
+
+std::vector<std::wstring> loungeChanges(const LoungeRoom& room) {
+    std::vector<std::wstring> lines;
+    for (const auto& card : room.cards) {
+        const LoungeCard* old = nullptr;
+        for (const auto& prev : g_loungeCards) {
+            if (prev.name == card.name) {
+                old = &prev;
+                break;
+            }
+        }
+        if (!old) {
+            std::wstring line = card.name + L" joined.";
+            if (!card.level.empty()) line += L" Level " + card.level + L".";
+            if (card.wins >= 0) line += L" " + loungeWinsWords(card.wins) + L".";
+            if (!card.status.empty()) line += L" " + loungeStatusWords(card.status) + L".";
+            lines.push_back(line);
+            continue;
+        }
+        if (card.status != old->status && !card.status.empty() && !old->status.empty() &&
+            card.status != L"MENU" && old->status != L"MENU") {
+            if (card.status == L"READY") lines.push_back(card.name + L" is ready.");
+            else if (card.status == L"STANDBY") lines.push_back(card.name + L" is on standby.");
+            else lines.push_back(card.name + L" is " + loungeStatusWords(card.status) + L".");
+        }
+        if (card.wins >= 0 && old->wins >= 0 && card.wins != old->wins) {
+            lines.push_back(card.name + L" now has " + loungeWinsWords(card.wins) + L".");
+        }
+    }
+    for (const auto& prev : g_loungeCards) {
+        bool still = false;
+        for (const auto& card : room.cards) {
+            if (card.name == prev.name) {
+                still = true;
+                break;
+            }
+        }
+        if (!still) lines.push_back(prev.name + L" left.");
+    }
+    return lines;
+}
+
+bool loungeOnlyRoomFields(const std::vector<Field>& shown, const LoungeRoom& room) {
+    for (const auto& field : shown) {
+        if (loungeRulesField(field)) continue;
+        if (room.listParent && field.chain.size() > 3 &&
+            field.chain[3] == room.listParent) {
+            continue;
+        }
+        const std::wstring t = trim(field.text);
+        if (field.x >= 1400.0f && field.y >= 900.0f &&
+            (t == L"Sub Menu" || t == L"Chat")) {
+            continue;
+        }
+        if (field.y >= 930.0f && field.y < 960.0f && field.x >= 100.0f && field.x < 400.0f &&
+            (t == L"Top User" || t == L"All User" || t == L"Active User")) {
+            continue;
+        }
+        if (field.y >= 930.0f && field.y < 960.0f && field.x >= 700.0f && field.x < 950.0f &&
+            (t == L"Fight Request OFF" || t == L"Fight Request ON")) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+std::wstring loungeFocusId(const LoungeRoom& room, const std::vector<Field>& shown,
+                           std::wstring& line) {
+    for (const auto& field : shown) {
+        if (!field.listSelected) continue;
+        if (field.chain.size() > 2) {
+            for (const auto& card : room.cards) {
+                if (field.chain[2] == card.container) {
+                    line = loungeCardLine(card);
+                    return L"card:" + card.name;
+                }
+            }
+        }
+        const std::wstring t = trim(field.text);
+        if (t.empty()) continue;
+        line = t == L"Private Slots" ? L"Private slot." : t;
+        return L"slot:" + std::to_wstring(static_cast<int>(field.y)) + L":" + t;
+    }
+    return {};
+}
+
+void resetLounge() {
+    g_loungeActive = false;
+    g_loungeEntrySpoken = false;
+    g_loungePendingKey.clear();
+    g_loungePendingAt = Clock::time_point::min();
+    g_loungeStateKey.clear();
+    g_loungeCards.clear();
+    g_loungePrivateSlots = 0;
+    g_loungePendingFocus.clear();
+    g_loungeFocusAt = Clock::time_point::min();
+    g_loungeLastFocus.clear();
+}
+
+bool handleBattleLoungeRoom(std::vector<Field>& shown, Clock::time_point now) {
+    LoungeRoom room;
+    const bool hasFooter = loungeRoomFrom(shown, room);
+    bool subMenu = false;
+    for (const auto& field : shown) {
+        if (loungeSubMenuItem(field)) {
+            subMenu = true;
+            break;
+        }
+    }
+    const bool roomLike = hasFooter || subMenu || loungeCardFieldsPresent(shown);
+    if (!roomLike) {
+        if (g_loungeActive && g_loungeSeenAt != Clock::time_point::min() &&
+            now - g_loungeSeenAt > std::chrono::milliseconds(1500)) {
+            resetLounge();
+        }
+        return false;
+    }
+    g_loungeSeenAt = now;
+    if (!g_loungeActive) {
+        g_loungeActive = true;
+        g_loungeEntrySpoken = false;
+        g_loungePendingKey.clear();
+        g_loungeStateKey.clear();
+        g_loungeCards.clear();
+        g_loungePrivateSlots = 0;
+        g_loungePendingFocus.clear();
+        g_loungeLastFocus.clear();
+    }
+    bool chosen = false;
+    bool gold = false;
+    for (const auto& field : shown) {
+        if (field.chosen) chosen = true;
+        if (field.gold()) gold = true;
+    }
+    // A prompt over the room, or the Sub Menu itself, keeps the normal paths.
+    if (!hasFooter || subMenu || chosen || gold) return false;
+    if (room.listParent && !loungeOnlyRoomFields(shown, room)) return false;
+
+    g_reader.markListFocus(shown);
+    g_pendingTexts.clear();
+    g_lastFooter = room.rulesRaw;
+    g_lastKey.clear();
+    g_pendingKey.clear();
+    const std::wstring key = loungeRoomKey(room);
+
+    if (!g_loungeEntrySpoken) {
+        // Wait for the cards to paint. A room whose cards stay missing still
+        // reads its rules after five seconds.
+        const std::wstring waiting = L"waitcards";
+        if (room.cards.empty()) {
+            if (g_loungePendingKey != waiting) {
+                g_loungePendingKey = waiting;
+                g_loungePendingAt = now + std::chrono::seconds(5);
+                return true;
+            }
+            if (now < g_loungePendingAt) return true;
+        } else if (key != g_loungePendingKey) {
+            g_loungePendingKey = key;
+            g_loungePendingAt = now + std::chrono::milliseconds(600);
+            return true;
+        } else if (now < g_loungePendingAt) {
+            return true;
+        }
+        const std::vector<std::wstring> lines = loungeSummary(room);
+        say(lines, true);
+        logLine(L"lounge: entry " + join(lines));
+        g_loungeEntrySpoken = true;
+        g_loungeStateKey = key;
+        g_loungeCards = room.cards;
+        g_loungePrivateSlots = room.privateSlots;
+        g_loungePendingKey.clear();
+        g_loungeSpokenAt = now;
+        std::wstring line;
+        g_loungeLastFocus = loungeFocusId(room, shown, line);
+        g_loungePendingFocus.clear();
+        return true;
+    }
+
+    if (key != g_loungeStateKey) {
+        // A card that repaints without all its labels is not a departure.
+        if (room.cards.empty() && !g_loungeCards.empty()) return true;
+        if (key != g_loungePendingKey) {
+            g_loungePendingKey = key;
+            g_loungePendingAt = now + std::chrono::milliseconds(500);
+            return true;
+        }
+        if (now < g_loungePendingAt) return true;
+        const std::vector<std::wstring> changes = loungeChanges(room);
+        g_loungeStateKey = key;
+        g_loungeCards = room.cards;
+        g_loungePrivateSlots = room.privateSlots;
+        g_loungePendingKey.clear();
+        if (!changes.empty()) {
+            say(changes, true);
+            logLine(L"lounge: change " + join(changes));
+            g_loungeSpokenAt = now;
+        }
+        return true;
+    }
+
+    std::wstring focusLine;
+    const std::wstring focus = loungeFocusId(room, shown, focusLine);
+    if (!focus.empty() && focus != g_loungeLastFocus) {
+        if (focus != g_loungePendingFocus) {
+            g_loungePendingFocus = focus;
+            g_loungeFocusAt = now + std::chrono::milliseconds(
+                                       g_config.announceDelayMs < 30 ? 30
+                                                                      : g_config.announceDelayMs);
+            return true;
+        }
+        if (now < g_loungeFocusAt) return true;
+        if (!focusLine.empty()) say({focusLine}, true);
+        g_loungeLastFocus = focus;
+        g_loungePendingFocus.clear();
+        g_loungeSpokenAt = now;
+        return true;
+    }
+    if (focus == g_loungeLastFocus) g_loungePendingFocus.clear();
+    return true;
+}
+
+// --- Capcom Fighters Network tab bar -------------------------------------
+//
+// CFN's main menu is a horizontal row of icon tabs. Only the selected tab's
+// label is drawn, in a fixed slot above the icons, and the bottom line
+// describes it. The row has no gold text, so the generic new-text path took
+// each move for a prompt: it held it 500 ms, and quick moves piled old names
+// into one late line or said nothing when the cursor came back. Read a tab
+// change like a menu selection and keep the label out of the generic queue.
+
+bool cfnTabName(const std::wstring& text) {
+    const std::wstring t = trim(text);
+    return t == L"Favorites" || t == L"Replays" || t == L"Rival Search" ||
+           t == L"Replay Search" || t == L"Ranking" || t == L"Tournament" ||
+           t == L"Pending CFN Friend Requests" || t == L"Blacklist";
+}
+
+bool cfnTabLabel(const Field& field) {
+    if (field.x > 200.0f || field.y < 660.0f || field.y > 790.0f) return false;
+    return cfnTabName(field.text);
+}
+
+// The bar also shows the Sub Menu hint on the right and a description line
+// along the bottom; both tell it apart from another list item named so.
+bool cfnBarOnScreen(const std::vector<Field>& shown) {
+    bool tab = false;
+    for (const auto& field : shown) {
+        if (cfnTabLabel(field)) {
+            tab = true;
+            break;
+        }
+    }
+    if (!tab) return false;
+    for (const auto& field : shown) {
+        const std::wstring t = trim(field.text);
+        if (field.y >= 900.0f && field.x >= 1200.0f && t == L"Sub Menu") return true;
+        if (field.y >= 960.0f && field.x >= 100.0f && field.x < 400.0f &&
+            field.text.size() >= 12) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void resetCfnTabs() {
+    g_cfnTabActive = false;
+    g_cfnSeenAt = Clock::time_point::min();
+    g_cfnTabCurrent.clear();
+}
+
+bool handleCfnTabs(const std::vector<Field>& shown, Clock::time_point now) {
+    if (!cfnBarOnScreen(shown)) {
+        if (g_cfnTabActive && g_cfnSeenAt != Clock::time_point::min() &&
+            now - g_cfnSeenAt > std::chrono::milliseconds(1500)) {
+            resetCfnTabs();
+        }
+        return false;
+    }
+    g_cfnTabActive = true;
+    g_cfnSeenAt = now;
+    std::wstring name;
+    for (const auto& field : shown) {
+        if (cfnTabLabel(field)) {
+            name = trim(field.text);
+            break;
+        }
+    }
+    if (name.empty()) return false;
+    // Speak the first time the new label is seen. A wait for a second poll
+    // would drop quick presses: one read on this screen can take longer than
+    // the poll interval.
+    if (name != g_cfnTabCurrent) {
+        const bool move = !g_cfnTabCurrent.empty();
+        g_cfnTabCurrent = name;
+        // A cursor move makes the old tab's queued text stale. The first
+        // label of a screen keeps what was queued while the screen painted,
+        // such as the timeline line under the tabs.
+        if (move) g_pendingTexts.clear();
+        say({name}, true);
+        logLine(L"cfn tab: " + name);
+    }
+    return false;
+}
+
 bool mainMenuItemName(const std::wstring& text) {
     std::wstring t = trim(text);
     for (wchar_t& c : t) c = static_cast<wchar_t>(towupper(c));
@@ -3192,7 +3859,7 @@ void status() {
         text += L". Sweep " + std::to_wstring(g_reader.scanMillis()) + L" milliseconds";
     }
     text += L". Speech " + speech::backendName() + L". Narration " + (g_enabled ? L"on" : L"off") +
-            L". " + radar::status() + L".";
+            L". " + radar::status() + L". " + update::statusText();
     say({text}, true);
 }
 
@@ -3334,6 +4001,11 @@ void poll(std::vector<Field> shown) {
     // Login notices sit over the main menu with their own title, list and
     // Close button. Read them before the menu or generic path can see them.
     if (handleNoticeScreen(stageShown, Clock::now())) return;
+
+    // The Battle Lounge waiting room has no gold row: read its cards, rules
+    // and cursor moves as one room, but leave the Sub Menu and prompts to the
+    // normal selection paths.
+    if (handleBattleLoungeRoom(shown, Clock::now())) return;
 
     // Track the main menu visit before any selection path can return early.
     noteMainMenu(shown, Clock::now());
@@ -4073,6 +4745,10 @@ void poll(std::vector<Field> shown) {
         return;
     }
 
+    // CFN's horizontal tab bar is a cursor row without gold text. Read its tab
+    // changes at menu speed; the rest of the CFN screen keeps its own paths.
+    if (handleCfnTabs(shown, now)) return;
+
     // A live fight clock means the HUD is drawing counters and damage numbers.
     // They are not menu text, and the round and knockout calls come from
     // updateFight. Stay quiet here until the clock is gone.
@@ -4093,9 +4769,11 @@ void poll(std::vector<Field> shown) {
     // and would otherwise be read alone and again with the entry.
     const bool quickMenu = characterSelect || isMainMenu(shown);
     const bool arcadePath = isArcadePathScreen(shown);
+    const bool cfnBar = cfnBarOnScreen(shown);
     bool promptBodyPending = false;
     for (const auto& field : shown) {
         if (field.y >= 960.0f && field.x < 400.0f) continue;
+        if (cfnBar && cfnTabLabel(field)) continue;
         // A Survival difficulty label is always part of the selection and is
         // read there. While the roster repaints with no gold row it is not new
         // screen text to read.
@@ -4292,7 +4970,40 @@ void handle(Action action) {
             say({line}, true);
             break;
         }
+        case Action::InstallUpdate: {
+            if (update::accepted()) {
+                say({update::acceptedText()}, true);
+            } else if (update::available()) {
+                if (update::accept()) {
+                    say({update::acceptedText()}, true);
+                } else {
+                    say({L"Could not start the update installer."}, true);
+                }
+            } else {
+                say({L"No update is available."}, true);
+            }
+            break;
+        }
     }
+}
+
+// A newer release is offered once on the main menu, after the menu speech has
+// been quiet for a moment so the offer is not cut off. Accepting with
+// Ctrl+Shift+U lets the helper install it when the game closes.
+void maybeOfferUpdate(const std::vector<Field>& shown) {
+    if (g_updateOfferSpoken || update::accepted() || !update::available()) return;
+    if (!isMainMenu(shown) || !g_mainMenuEntrySpoken) return;
+    // Login notices and the Message Log can sit over the main menu fields.
+    // Wait until they are gone so they do not interrupt the offer.
+    if (g_noticeActive || g_messageLogActive) return;
+    const auto now = Clock::now();
+    if (now - g_lastSpokenAt < std::chrono::milliseconds(3000)) return;
+    if (!g_pendingTexts.empty() || !g_pendingResult.empty()) return;
+    const std::wstring offer = update::offerText();
+    if (offer.empty()) return;
+    g_updateOfferSpoken = true;
+    say({offer}, true);
+    logLine(L"update: offer spoken");
 }
 
 void loop() {
@@ -4341,6 +5052,7 @@ void loop() {
             auto shown = onScreen(g_reader.read());
             updateFight(shown);
             poll(shown);
+            maybeOfferUpdate(shown);
             const auto frameMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                      Clock::now() - frameStart)
                                      .count();
@@ -4381,6 +5093,7 @@ void start() {
     // Detached: the game exits without unloading the DLL, and a joinable
     // std::thread destroyed by the CRT at process exit calls terminate.
     g_thread.detach();
+    update::start(g_config.checkUpdates);
     logLine(L"narrator started");
 }
 

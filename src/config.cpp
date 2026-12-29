@@ -27,6 +27,7 @@ Config loadConfig() {
     cfg.narrateInBackground = getInt(L"general", L"narrate_in_background", 0) != 0;
     cfg.logFields = getInt(L"general", L"log_fields", 0) != 0;
     cfg.readBlurbs = getInt(L"general", L"read_blurbs", 0) != 0;
+    cfg.checkUpdates = getInt(L"general", L"check_updates", 1) != 0;
 
     cfg.radar = getInt(L"radar", L"enabled", 1) != 0;
     cfg.radarVolume = getInt(L"radar", L"volume", 35);

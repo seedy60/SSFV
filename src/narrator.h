@@ -20,6 +20,7 @@ enum class Action {
     MacroCritical,
     MacroVSkill,
     MacroVTrigger,
+    InstallUpdate,
 };
 
 void start();

@@ -14,6 +14,7 @@ struct Config {
     bool narrateInBackground = false;
     bool logFields = false;
     bool readBlurbs = false;   // include long Arcade path descriptions
+    bool checkUpdates = true;  // look for a newer GitHub release at startup
 
     // Character radar: a panned, pitched pulse that quickens as the opponent
     // gets closer.

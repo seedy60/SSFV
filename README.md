@@ -33,6 +33,10 @@ The installer copies `xinput1_3.dll`, `prism.dll`, `ssfv.ini` and a small marker
 
 If `xinput1_3.dll` already exists in the game folder, for example from SF5DInput, the installer keeps a copy as `xinput1_3.dll.before-ssfv`. No two files or folders can have the same name in Windows, so remove SF5DInput before you use SSFV.
 
+## Updates
+
+When Street Fighter V starts, the mod checks for a new release. If one is found, it asks to install it for you when you close the game. Press Control + Shift + U by default to accept the update. You can change the key with `update_key` under `[hotkeys]` in `ssfv.ini`.
+
 ## Compiling from source
 
 1. Install Visual Studio 2022 with the C++ workload and Git for Windows.
@@ -61,7 +65,7 @@ If you're connected to the Capcom Fighters Network, you might see two or three c
 
 ## Keys
 
-The hotkeys work while Street Fighter V has focus. They are released when you switch to another program, so other programs can still use the same keys. The fight readout keys can be changed in `ssfv.ini`. The table shows the default keys.
+The hotkeys work while Street Fighter V has focus. They are released when you switch to another program, so other programs can still use the same keys. The fight readout keys and the update key can be changed in `ssfv.ini`. The table shows the default keys.
 
 | Key | Action |
 | --- | --- |
@@ -73,6 +77,7 @@ The hotkeys work while Street Fighter V has focus. They are released when you sw
 | Ctrl+Shift+I | Status: fields read, sweep time, speech backend (for testing) |
 | Ctrl+Shift+S | Save a snapshot of every field to a file |
 | Ctrl+Shift+X | Stop speaking |
+| Ctrl+Shift+U | Install the offered update when you close the game |
 | Ctrl+Shift+H | Read your health, V-Gauge and Critical level |
 | Ctrl+Shift+O | Read the opponent's health, V-Gauge and Critical level |
 | Ctrl+Shift+C | Read the fight clock |
@@ -121,13 +126,14 @@ Radar settings live under `[radar]`. `enabled` turns the radar on or off, and `v
 
 ### Fight readout keys
 
-Fight readout keys live under `[hotkeys]`: `your_stats`, `opponent_stats` and `fight_clock`. A key can be a letter, a digit, `F1` to `F24`, or `UP`, `DOWN`, `LEFT`, `RIGHT`, `SPACE`, `TAB`, `ENTER`, `INSERT`, `DELETE`, `HOME`, `END`, `PAGEUP` or `PAGEDOWN`. A key cannot be the same as another Ctrl+Shift binding. The defaults are `H`, `O` and `C`.
+Fight readout keys live under `[hotkeys]`: `your_stats`, `opponent_stats` and `fight_clock`. The same section holds `update_key`, the key that accepts an offered update. A key can be a letter, a digit, `F1` to `F24`, or `UP`, `DOWN`, `LEFT`, `RIGHT`, `SPACE`, `TAB`, `ENTER`, `INSERT`, `DELETE`, `HOME`, `END`, `PAGEUP` or `PAGEDOWN`. A key cannot be the same as another Ctrl+Shift binding. The defaults are `H`, `O`, `C` and `U`.
 
 ```ini
 [hotkeys]
 your_stats=H
 opponent_stats=O
 fight_clock=C
+update_key=U
 ```
 
 ### Macros

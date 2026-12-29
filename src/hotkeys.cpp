@@ -27,6 +27,7 @@ constexpr int kSilence = 0x5308;
 constexpr int kYourStats = 0x5309;
 constexpr int kOpponentStats = 0x530F;
 constexpr int kFightClock = 0x5310;
+constexpr int kInstallUpdate = 0x5311;
 constexpr int kToggleRadar = 0x530A;
 constexpr int kDescribeRadar = 0x530E;
 constexpr int kMacroCritical = 0x530B;
@@ -119,6 +120,7 @@ void buildBindings() {
         {kSilence, 'X', narrator::Action::Silence, L"Ctrl+Shift+X"},
         {kToggleRadar, 'P', narrator::Action::ToggleRadar, L"Ctrl+Shift+P"},
         {kDescribeRadar, 'D', narrator::Action::DescribeRadar, L"Ctrl+Shift+D"},
+        {kInstallUpdate, 'U', narrator::Action::InstallUpdate, L"Ctrl+Shift+U"},
     };
 
     const struct {

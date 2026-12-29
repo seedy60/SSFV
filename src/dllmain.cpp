@@ -13,6 +13,8 @@
 #include "hotkeys.h"
 #include "narrator.h"
 #include "speech.h"
+#include "update.h"
+#include "version.h"
 
 namespace {
 
@@ -23,7 +25,7 @@ unsigned WINAPI initThread(void*) {
     Sleep(1500);
 
     ssfv::logInit(ssfv::moduleDir() + L"\\ssfv-native.log");
-    ssfv::logLine(L"SSFV Native 0.1.0 starting");
+    ssfv::logLine(L"SSFV Native " + std::wstring(ssfv::kVersion) + L" starting");
 
     wchar_t exePath[MAX_PATH * 2]{};
     GetModuleFileNameW(nullptr, exePath, static_cast<DWORD>(std::size(exePath)));
@@ -53,6 +55,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
         ssfv::narrator::requestStop();
         ssfv::hotkeys::requestStop();
         ssfv::speech::requestStop();
+        ssfv::update::requestStop();
         Sleep(250);
     }
     return TRUE;
