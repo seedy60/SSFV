@@ -45,4 +45,23 @@ inline bool plausiblePointer(uintptr_t value) {
 // stealing Ctrl+Shift combinations from other programs.
 bool gameHasFocus();
 
+// The visible main window of this process (class UnrealWindow, or the window
+// titled StreetFighterV). Other windows of the game process, such as hidden
+// helper windows, are never returned.
+HWND gameWindow();
+
+// Class name, title and process ID of a window, for the log.
+std::wstring windowLabel(HWND window);
+
+// Makes sure the main game window is the foreground window and has keyboard
+// focus. After Alt+Tab a helper window of the game process can be in front
+// instead. Returns 1 if the window was already in front and focused, 2 if
+// keyboard focus was moved to it, 3 if it was brought to the front, and 0 if
+// it still is not in front and focused.
+int repairGameFocus(HWND gameWindow);
+
+// Sends a fresh foreground event for the game window, so a screen reader that
+// missed the switch reads the new window.
+void notifyForeground(HWND gameWindow);
+
 }  // namespace ssfv

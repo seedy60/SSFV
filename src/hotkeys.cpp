@@ -38,6 +38,7 @@ std::atomic<bool> g_running{false};
 std::atomic<bool> g_stopRequested{false};
 std::thread g_thread;
 Config g_config;
+std::wstring g_updateKeySpoken;
 
 constexpr UINT kModifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
 
@@ -97,15 +98,38 @@ bool parseKey(const std::wstring& text, UINT& key) {
     return false;
 }
 
-void addBinding(std::vector<Binding>& bindings, int id, UINT key, narrator::Action action,
+// How the key is said aloud, for example "Page Up" or "F5".
+std::wstring spokenKey(const std::wstring& text) {
+    std::wstring word;
+    for (wchar_t c : text) {
+        if (!iswspace(c)) word.push_back(static_cast<wchar_t>(towupper(c)));
+    }
+    static constexpr struct {
+        const wchar_t* name;
+        const wchar_t* spoken;
+    } kSpoken[] = {
+        {L"SPACE", L"Space"},     {L"TAB", L"Tab"},       {L"ENTER", L"Enter"},
+        {L"INSERT", L"Insert"},   {L"DELETE", L"Delete"}, {L"HOME", L"Home"},
+        {L"END", L"End"},         {L"PAGEUP", L"Page Up"}, {L"PAGEDOWN", L"Page Down"},
+        {L"UP", L"Up"},           {L"DOWN", L"Down"},     {L"LEFT", L"Left"},
+        {L"RIGHT", L"Right"},
+    };
+    for (const auto& entry : kSpoken) {
+        if (word == entry.name) return entry.spoken;
+    }
+    return word;
+}
+
+bool addBinding(std::vector<Binding>& bindings, int id, UINT key, narrator::Action action,
                 const std::wstring& label) {
     for (const auto& binding : bindings) {
         if (binding.key == key) {
             logLine(L"hotkey duplicate ignored: " + label);
-            return;
+            return false;
         }
     }
     bindings.push_back({id, key, action, label});
+    return true;
 }
 
 void buildBindings() {
@@ -120,7 +144,6 @@ void buildBindings() {
         {kSilence, 'X', narrator::Action::Silence, L"Ctrl+Shift+X"},
         {kToggleRadar, 'P', narrator::Action::ToggleRadar, L"Ctrl+Shift+P"},
         {kDescribeRadar, 'D', narrator::Action::DescribeRadar, L"Ctrl+Shift+D"},
-        {kInstallUpdate, 'U', narrator::Action::InstallUpdate, L"Ctrl+Shift+U"},
     };
 
     const struct {
@@ -133,6 +156,7 @@ void buildBindings() {
         {kOpponentStats, &g_config.opponentStatsKey, narrator::Action::OpponentStats,
          L"opponent_stats"},
         {kFightClock, &g_config.fightClockKey, narrator::Action::FightClock, L"fight_clock"},
+        {kInstallUpdate, &g_config.updateKey, narrator::Action::InstallUpdate, L"update_key"},
     };
     for (const auto& readout : readouts) {
         UINT key = 0;
@@ -141,8 +165,11 @@ void buildBindings() {
                     *readout.text);
             continue;
         }
-        addBinding(g_bindings, readout.id, key, readout.action,
-                   L"Ctrl+Shift+" + *readout.text);
+        if (addBinding(g_bindings, readout.id, key, readout.action,
+                       L"Ctrl+Shift+" + *readout.text) &&
+            readout.id == kInstallUpdate) {
+            g_updateKeySpoken = L"Control Shift " + spokenKey(*readout.text);
+        }
     }
 
     if (!g_config.macros) return;
@@ -235,6 +262,10 @@ void start() {
     // destroyed by the CRT and terminates the process.
     g_thread.detach();
     logLine(L"hotkeys started");
+}
+
+std::wstring updateKeySpoken() {
+    return g_updateKeySpoken;
 }
 
 void requestStop() {

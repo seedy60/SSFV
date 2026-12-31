@@ -20,8 +20,9 @@ bool available();
 bool accepted();
 
 // Spoken offer, such as "SSFV update 8.1 is available. Press Control Shift U
-// to install it when you close the game."
-std::wstring offerText();
+// to install it when you close the game." keyLabel is the spoken update
+// hotkey, such as "Control Shift U". When it is empty, the offer names no key.
+std::wstring offerText(const std::wstring& keyLabel);
 
 // Spoken confirmation after accepting the offer.
 std::wstring acceptedText();

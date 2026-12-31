@@ -17,6 +17,7 @@
 #include "common.h"
 #include "config.h"
 #include "fight.h"
+#include "hotkeys.h"
 #include "keyconfig.h"
 #include "macro.h"
 #include "radar.h"
@@ -124,6 +125,8 @@ std::wstring g_lastPanelContext;
 Clock::time_point g_lastChosenAt = Clock::now();
 size_t g_shownCount = 0;
 bool g_wasFocused = false;
+bool g_startupFocusDone = false;
+Clock::time_point g_startupFocusAt = Clock::time_point::min();
 bool g_updateOfferSpoken = false;
 bool g_loungeActive = false;
 Clock::time_point g_loungeSeenAt = Clock::time_point::min();
@@ -3892,6 +3895,80 @@ void snapshot() {
     say({L"Snapshot saved."}, true);
 }
 
+// Startup screens that show the game is reaching the server, or that hold the
+// game before it can connect until the player acts: the license agreement and
+// privacy policy screens and prompts. When one of them appears, the mod takes
+// focus to the main game window so the player does not have to Alt+Tab back.
+// Returns the screen name for the log, or an empty string if none is up.
+std::wstring startupFocusScreen(const std::vector<Field>& fields) {
+    bool eulaTitle = false;
+    bool eulaButton = false;
+    bool privacy = false;
+    bool eulaPrompt = false;
+    for (const auto& field : fields) {
+        std::wstring t = trim(field.text);
+        for (wchar_t& c : t) c = static_cast<wchar_t>(towupper(c));
+        if (t.rfind(L"LOGGING INTO THE SERVER", 0) == 0 ||
+            t.rfind(L"CONNECTING TO SERVER", 0) == 0 ||
+            t.rfind(L"CONNECTING TO THE SERVER", 0) == 0) {
+            return L"server connection screen";
+        }
+        if (t == L"END USER LICENSE AGREEMENT") eulaTitle = true;
+        if (t == L"PRIVACY POLICY" || t == L"VIEW PRIVACY POLICY") privacy = true;
+        if (t == L"I AGREE" || t == L"I DISAGREE" || t == L"VIEW TERMS" ||
+            t == L"VIEW TERMS OF AGREEMENT") {
+            eulaButton = true;
+        }
+        if (t.find(L"YOU MUST REVIEW AND AGREE") != std::wstring::npos ||
+            (t.find(L"END USER LICENSE AGREEMENT") != std::wstring::npos &&
+             t.find(L"DO YOU AGREE") != std::wstring::npos)) {
+            eulaPrompt = true;
+        }
+    }
+    if (privacy) return L"privacy policy screen";
+    if (eulaPrompt || (eulaTitle && eulaButton)) return L"license agreement screen";
+    return {};
+}
+
+// Places focus on the main game window and returns true when the window has
+// focus afterwards. Sends a fresh foreground event when the window is in front.
+bool focusOnStartupScreen(const std::wstring& screen) {
+    const HWND game = gameWindow();
+    if (!game) {
+        logLine(L"focus: " + screen + L", main game window not found, foreground: " +
+                windowLabel(GetForegroundWindow()));
+        return false;
+    }
+    const HWND before = GetForegroundWindow();
+    const int fix = repairGameFocus(game);
+    const bool front = GetForegroundWindow() == game;
+    if (front) notifyForeground(game);
+    const wchar_t* result = L"focus repair failed";
+    if (fix == 1) result = L"already in front and focused";
+    if (fix == 2) result = L"keyboard focus moved to the game";
+    if (fix == 3) result = L"main game window brought to the front";
+    logLine(L"focus: " + screen + L", " + result +
+            L"; main: " + windowLabel(game) + L"; before: " + windowLabel(before) +
+            (front ? L"; foreground event sent" : L"; main window not in front, no event sent"));
+    return fix != 0;
+}
+
+void noteStartupFocus(const std::vector<Field>& fields) {
+    const std::wstring screen = startupFocusScreen(fields);
+    if (screen.empty()) {
+        g_startupFocusDone = false;
+        g_startupFocusAt = Clock::time_point::min();
+        return;
+    }
+    if (g_startupFocusDone) return;
+    const auto now = Clock::now();
+    if (now < g_startupFocusAt) return;
+    // Retry once a second while the screen is up, in case another window takes
+    // the foreground back before the game is ready.
+    g_startupFocusAt = now + std::chrono::seconds(1);
+    g_startupFocusDone = focusOnStartupScreen(screen);
+}
+
 void poll(std::vector<Field> shown) {
     g_reader.markChoices(shown);
     g_reader.markCommandRow(shown);
@@ -3900,6 +3977,7 @@ void poll(std::vector<Field> shown) {
     // handler so the panel is recognized and held instead of being dumped as
     // new menu text.
     const std::vector<Field> stageShown = shown;
+    noteStartupFocus(stageShown);
     dropFaded(shown);
     // The result screen's columns are not a menu. Sum them up once they are
     // stable and keep their raw labels out of the generic text path; the gold
@@ -4988,8 +5066,8 @@ void handle(Action action) {
 }
 
 // A newer release is offered once on the main menu, after the menu speech has
-// been quiet for a moment so the offer is not cut off. Accepting with
-// Ctrl+Shift+U lets the helper install it when the game closes.
+// been quiet for a moment so the offer is not cut off. Accepting with the
+// update hotkey lets the helper install it when the game closes.
 void maybeOfferUpdate(const std::vector<Field>& shown) {
     if (g_updateOfferSpoken || update::accepted() || !update::available()) return;
     if (!isMainMenu(shown) || !g_mainMenuEntrySpoken) return;
@@ -4999,7 +5077,7 @@ void maybeOfferUpdate(const std::vector<Field>& shown) {
     const auto now = Clock::now();
     if (now - g_lastSpokenAt < std::chrono::milliseconds(3000)) return;
     if (!g_pendingTexts.empty() || !g_pendingResult.empty()) return;
-    const std::wstring offer = update::offerText();
+    const std::wstring offer = update::offerText(hotkeys::updateKeySpoken());
     if (offer.empty()) return;
     g_updateOfferSpoken = true;
     say({offer}, true);
@@ -5009,6 +5087,7 @@ void maybeOfferUpdate(const std::vector<Field>& shown) {
 void loop() {
     auto nextScan = Clock::now();
     int emptyScans = 0;
+    bool sawForeground = false;
     while (g_running && !g_stopRequested) {
         {
             std::deque<Action> actions;
@@ -5020,6 +5099,32 @@ void loop() {
         }
 
         const bool focused = gameHasFocus();
+        if (focused && !sawForeground) {
+            // After Alt+Tab the game window can be in front while keyboard
+            // focus stays behind, and a screen reader can miss the switch.
+            // Fix both as soon as the game window comes to the front. The
+            // main window is the target, so a helper window cannot take it.
+            const HWND game = gameWindow();
+            if (game) {
+                const HWND before = GetForegroundWindow();
+                const int fix = repairGameFocus(game);
+                const bool front = GetForegroundWindow() == game;
+                // A screen reader drops a foreground event for a window that is
+                // not the foreground window, so send it only when it is there.
+                if (front) notifyForeground(game);
+                const wchar_t* result = L"focus repair failed";
+                if (fix == 1) result = L"already in front and focused";
+                if (fix == 2) result = L"keyboard focus moved to the game";
+                if (fix == 3) result = L"main game window brought to the front";
+                logLine(std::wstring(L"focus: game window came to front, ") + result +
+                        L"; main: " + windowLabel(game) + L"; before: " + windowLabel(before) +
+                        (front ? L"; foreground event sent" : L"; main window not in front, no event sent"));
+            } else {
+                logLine(L"focus: main game window not found, foreground: " +
+                        windowLabel(GetForegroundWindow()));
+            }
+        }
+        sawForeground = focused;
         if (!focused && !g_config.narrateInBackground) {
             if (g_wasFocused) {
                 // Dropping the last screen means coming back announces where
@@ -5032,6 +5137,20 @@ void loop() {
                 radar::update(false);
             }
             g_wasFocused = false;
+            // The game can be logging in while another window is in front,
+            // or waiting for the license agreement or privacy policy to be
+            // accepted. Watch for those screens and take focus then, so the
+            // player does not have to Alt+Tab back to the game.
+            const auto idleNow = Clock::now();
+            if (idleNow >= nextScan) {
+                g_reader.scan(false);
+                if (g_reader.fieldCount() == 0 && ++emptyScans >= 2) {
+                    g_reader.scan(true);
+                    emptyScans = 0;
+                }
+                nextScan = Clock::now() + std::chrono::milliseconds(g_config.scanMs);
+                noteStartupFocus(onScreen(g_reader.read()));
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
             continue;
         }

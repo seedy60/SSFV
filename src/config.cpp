@@ -40,6 +40,7 @@ Config loadConfig() {
     cfg.yourStatsKey = getText(L"hotkeys", L"your_stats", L"H");
     cfg.opponentStatsKey = getText(L"hotkeys", L"opponent_stats", L"O");
     cfg.fightClockKey = getText(L"hotkeys", L"fight_clock", L"C");
+    cfg.updateKey = getText(L"hotkeys", L"update_key", L"U");
 
     cfg.macros = getInt(L"macros", L"enabled", 1) != 0;
     cfg.macroCriticalKey = getText(L"macros", L"critical_key", L"F1");

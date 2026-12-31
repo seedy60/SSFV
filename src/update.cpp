@@ -412,11 +412,16 @@ bool accepted() {
     return g_accepted;
 }
 
-std::wstring offerText() {
+std::wstring offerText(const std::wstring& keyLabel) {
     std::lock_guard<std::mutex> lock(g_lock);
     if (!g_available || g_tag.empty()) return {};
-    return L"SSFV update " + displayVersion(g_tag) +
-           L" is available. Press Control Shift U to install it when you close the game.";
+    std::wstring text = L"SSFV update " + displayVersion(g_tag) + L" is available. ";
+    if (keyLabel.empty()) {
+        text += L"The update can be installed when you close the game.";
+    } else {
+        text += L"Press " + keyLabel + L" to install it when you close the game.";
+    }
+    return text;
 }
 
 std::wstring acceptedText() {

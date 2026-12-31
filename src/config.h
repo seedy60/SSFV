@@ -30,6 +30,7 @@ struct Config {
     std::wstring yourStatsKey = L"H";
     std::wstring opponentStatsKey = L"O";
     std::wstring fightClockKey = L"C";
+    std::wstring updateKey = L"U";  // accepts the offered update
 
     // Macros. The keys are pressed with Ctrl+Shift; the game receives the
     // sequence itself as ordinary keyboard input.

@@ -11,6 +11,7 @@ The mod is written in C++ and runs directly inside the game. Copy a few files in
 * Includes a character radar that plays beeps to show where your opponent is.
 * Has hotkeys for your character's Critical Art, V-Skill and V-Trigger.
 * Works through NVDA, JAWS or another supported screen reader with Prism, or through Windows speech (SAPI).
+* The mod watches for either the Capcom license agreement screen or the 'Connecting to the server' stage of the loading process and automatically focuses on the game. This works around screen reader users having to Alt Tab to and from the game Window multiple times to get proper focus on it.
 
 ## System requirements
 

@@ -106,4 +106,99 @@ bool gameHasFocus() {
     return pid == GetCurrentProcessId();
 }
 
+namespace {
+struct WindowSearch {
+    HWND unreal = nullptr;
+    HWND titled = nullptr;
+};
+
+BOOL CALLBACK findMainWindow(HWND window, LPARAM param) {
+    auto* search = reinterpret_cast<WindowSearch*>(param);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    // Only the visible main window counts. Hidden helper windows often share
+    // the process and must not take the focus repair.
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(window)) return TRUE;
+    wchar_t cls[64]{};
+    GetClassNameW(window, cls, 63);
+    if (wcscmp(cls, L"UnrealWindow") == 0) {
+        search->unreal = window;
+        return FALSE;
+    }
+    if (!search->titled) {
+        wchar_t title[128]{};
+        GetWindowTextW(window, title, 127);
+        if (wcscmp(title, L"StreetFighterV") == 0) search->titled = window;
+    }
+    return TRUE;
+}
+
+// Keyboard focus is on the main window when the foreground input queue's focus
+// window is the main window or one of its child windows. GetGUIThreadInfo(0)
+// looks at the foreground thread, not at stale state of another game thread.
+bool windowHasKeyboardFocus(HWND gameWindow) {
+    if (GetForegroundWindow() != gameWindow) return false;
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetGUIThreadInfo(0, &info)) return false;
+    return info.hwndFocus && GetAncestor(info.hwndFocus, GA_ROOT) == gameWindow;
+}
+}  // namespace
+
+HWND gameWindow() {
+    WindowSearch search;
+    EnumWindows(findMainWindow, reinterpret_cast<LPARAM>(&search));
+    if (search.unreal) return search.unreal;
+    return search.titled;
+}
+
+std::wstring windowLabel(HWND window) {
+    if (!window || !IsWindow(window)) return L"none";
+    wchar_t cls[128]{};
+    GetClassNameW(window, cls, 127);
+    wchar_t title[128]{};
+    GetWindowTextW(window, title, 127);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    return std::wstring(L"class ") + cls + L", title \"" + title + L"\", pid " +
+           std::to_wstring(pid);
+}
+
+int repairGameFocus(HWND gameWindow) {
+    if (!gameWindow || !IsWindow(gameWindow)) return 0;
+    const DWORD thread = GetWindowThreadProcessId(gameWindow, nullptr);
+    if (!thread) return 0;
+    const HWND foreground = GetForegroundWindow();
+    const bool inFront = foreground == gameWindow;
+    if (inFront && windowHasKeyboardFocus(gameWindow)) return 1;
+    // SetFocus and SetForegroundWindow only change another thread's input
+    // state while the input queues are attached.
+    const DWORD self = GetCurrentThreadId();
+    const DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    const bool attachGame = thread != self && AttachThreadInput(self, thread, TRUE) != FALSE;
+    const bool attachForeground =
+            foregroundThread && foregroundThread != self && foregroundThread != thread &&
+            AttachThreadInput(self, foregroundThread, TRUE) != FALSE;
+    if (!inFront) {
+        SetForegroundWindow(gameWindow);
+        BringWindowToTop(gameWindow);
+        if (GetForegroundWindow() != gameWindow) {
+            // Windows often refuses SetForegroundWindow from a process that is
+            // not in front. The shell's switch path still brings the window
+            // forward, for example while the game is logging in.
+            SwitchToThisWindow(gameWindow, TRUE);
+        }
+    }
+    SetFocus(gameWindow);
+    if (attachForeground) AttachThreadInput(self, foregroundThread, FALSE);
+    if (attachGame) AttachThreadInput(self, thread, FALSE);
+    if (!windowHasKeyboardFocus(gameWindow)) return 0;
+    return inFront ? 2 : 3;
+}
+
+void notifyForeground(HWND gameWindow) {
+    if (!gameWindow || !IsWindow(gameWindow)) return;
+    NotifyWinEvent(EVENT_SYSTEM_FOREGROUND, gameWindow, OBJID_WINDOW, CHILDID_SELF);
+}
+
 }  // namespace ssfv
